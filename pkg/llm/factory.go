@@ -149,7 +149,7 @@ func (c *Config) AutoSelectModel() {
 		{"OPENAI_API_KEY", "gpt-4o"},
 		{"GEMINI_API_KEY", "gemini-2.5-flash"},
 		{"DEEPSEEK_API_KEY", "deepseek-chat"},
-		{"OPENROUTER_API_KEY", "deepseek/deepseek-v4.1-flash"},
+		{"OPENROUTER_API_KEY", "openrouter/free"},
 	}
 
 	for _, cand := range candidates {

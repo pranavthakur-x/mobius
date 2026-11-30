@@ -11,6 +11,8 @@ import (
 	"mobius/pkg/llm"
 	"mobius/pkg/sensors"
 	"mobius/pkg/tools"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -89,17 +91,7 @@ func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pri
 	}
 
 	// 3. Build tool definitions once
-	var toolDefs []llm.ToolDefinition
-	for _, t := range registry.List() {
-		toolDefs = append(toolDefs, llm.ToolDefinition{
-			Type: "function",
-			Function: llm.FunctionDef{
-				Name:        t.Name(),
-				Description: t.Description(),
-				Parameters:  t.Schema(),
-			},
-		})
-	}
+	toolDefs := toolDefinitions(registry)
 	// Pass the real prices instead of 0.15 and 0.60
 	budgetTracker := budget.NewTracker(agentCfg.MaxCost, pricePrompt, priceComp)
 
@@ -119,6 +111,61 @@ func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pri
 		compactor:     agentctx.NewCompactor(agentctx.DefaultCompactorConfig(), provider, model),
 	}
 	return agent, nil
+}
+
+func toolDefinitions(registry *tools.Registry) []llm.ToolDefinition {
+	var definitions []llm.ToolDefinition
+	for _, tool := range registry.List() {
+		definitions = append(definitions, llm.ToolDefinition{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        tool.Name(),
+				Description: tool.Description(),
+				Parameters:  tool.Schema(),
+			},
+		})
+	}
+	return definitions
+}
+
+// BindWorkspace gives this agent independent tool instances rooted at dir and
+// rebuilds its workspace verification sensors. The returned function restores
+// its previous runtime bindings after the worker finishes.
+func (a *Agent) BindWorkspace(dir string) (func(), error) {
+	if a == nil {
+		return nil, fmt.Errorf("agent is required")
+	}
+	a.mu.RLock()
+	currentRegistry := a.registry
+	oldSensors := a.sensorRegistry
+	a.mu.RUnlock()
+	registry, err := currentRegistry.CloneForWorkDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	if err != nil {
+		data = nil
+	}
+	var sensorRegistry *sensors.Registry
+	if len(data) == 0 {
+		sensorRegistry = sensors.NewRegistry()
+	} else {
+		sensorRegistry = sensors.NewRegistryFromGuide(dir, string(data))
+	}
+	a.mu.Lock()
+	oldRegistry := a.registry
+	a.registry = registry
+	a.toolDefs = toolDefinitions(registry)
+	a.sensorRegistry = sensorRegistry
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		a.registry = oldRegistry
+		a.toolDefs = toolDefinitions(oldRegistry)
+		a.sensorRegistry = oldSensors
+		a.mu.Unlock()
+	}, nil
 }
 
 func (a *Agent) emitLine(format string, args ...any) {

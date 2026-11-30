@@ -2,6 +2,9 @@ package tools
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +13,51 @@ import (
 
 type stubTool struct {
 	name string
+}
+
+func TestCloneRegistryForWorkDirUsesIndependentBuiltInTools(t *testing.T) {
+	original := t.TempDir()
+	worktree := t.TempDir()
+	base := NewDefaultRegistry(original)
+	clone, err := base.CloneForWorkDir(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseWrite, err := base.Get("write_file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clonedWrite, err := clone.Get("write_file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseWrite == clonedWrite {
+		t.Fatal("cloned registry shares a mutable built-in tool")
+	}
+	if _, err := clonedWrite.Execute(context.Background(), `{"path":"created.txt","content":"isolated"}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "created.txt")); err != nil {
+		t.Fatalf("clone wrote outside worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(original, "created.txt")); !os.IsNotExist(err) {
+		t.Fatalf("clone changed original workspace: %v", err)
+	}
+	bash, err := clone.Get("run_command")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bash.(*BashTool).WorkingDir; got != worktree {
+		t.Fatalf("shell working directory = %q, want %q", got, worktree)
+	}
+}
+
+func TestCloneRegistryRejectsUncloneableCustomTools(t *testing.T) {
+	base := NewRegistry()
+	base.Register(stubTool{name: "custom"})
+	if _, err := base.CloneForWorkDir(t.TempDir()); err == nil || !strings.Contains(err.Error(), "cannot be isolated") {
+		t.Fatalf("clone error = %v, want uncloneable custom tool error", err)
+	}
 }
 
 func (s stubTool) Name() string        { return s.name }

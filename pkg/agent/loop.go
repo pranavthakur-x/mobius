@@ -13,6 +13,25 @@ import (
 // Run executes the multi-step ReAct loop for userInstruction against c,
 // enforcing step, cost, and timeout limits and returning the final assistant reply.
 func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userInstruction string) (string, error) {
+	return a.RunObserved(ctx, c, userInstruction, RunObserver{})
+}
+
+// RunObserver records tool starts and completed steps synchronously. An error
+// from either callback stops the run before it can execute more tools.
+type RunObserver struct {
+	BeforeTools func(context.Context, int, []llm.ToolCall) error
+	AfterStep   func(context.Context, int, []llm.Message, []ToolObservation, string) error
+}
+
+// ToolObservation captures the result of one executed tool.
+type ToolObservation struct {
+	Call   llm.ToolCall
+	Output string
+	Error  string
+}
+
+// RunObserved runs the agent loop with optional persistence callbacks.
+func (a *Agent) RunObserved(ctx context.Context, c *agentctx.ConversationContext, userInstruction string, observer RunObserver) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 
@@ -43,6 +62,18 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 
 		for _, note := range a.drainNotes() {
 			c.AddUserMessage(note)
+		}
+		complete := func(tools []ToolObservation, verification string) error {
+			if observer.AfterStep == nil {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := observer.AfterStep(ctx, step, c.Messages(), tools, verification); err != nil {
+				return fmt.Errorf("save step %d: %w", step, err)
+			}
+			return nil
 		}
 
 		currentTokenCount := agentctx.EstimateConversationTokens(c.Messages())
@@ -108,6 +139,9 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 						sensorMsg := "[Verification Incomplete] You cannot conclude the task because verification checks are currently failing:\n\n" + formatSensorFailures(stillFailing)
 						a.emitLine("%s\n\n", sensorMsg)
 						c.AddUserMessage(sensorMsg)
+						if err := complete(nil, sensorMsg); err != nil {
+							return "", err
+						}
 						continue
 					}
 				}
@@ -117,7 +151,13 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 				for _, note := range notes {
 					c.AddUserMessage(note)
 				}
+				if err := complete(nil, ""); err != nil {
+					return "", err
+				}
 				continue
+			}
+			if err := complete(nil, ""); err != nil {
+				return "", err
 			}
 
 			if a.events != nil {
@@ -132,7 +172,22 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 			return resp.Content, nil
 		}
 
-		fileModified := a.runToolCalls(ctx, c, step, resp.ToolCalls)
+		var observations []ToolObservation
+		var collect []func(ToolObservation)
+		if observer.AfterStep != nil {
+			collect = append(collect, func(o ToolObservation) { observations = append(observations, o) })
+		}
+		if observer.BeforeTools != nil {
+			calls := resp.ToolCalls
+			if limit := a.toolCallBudget(step); limit > 0 && len(calls) > limit {
+				calls = calls[:limit]
+			}
+			if err := observer.BeforeTools(ctx, step, calls); err != nil {
+				return "", fmt.Errorf("save tool starts at step %d: %w", step, err)
+			}
+		}
+		fileModified := a.runToolCalls(ctx, c, step, resp.ToolCalls, collect...)
+		var verification string
 
 		// Self-healing sensor verification
 		if fileModified && sensorReg != nil && sensorReg.Count() > 0 {
@@ -155,6 +210,7 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 				}
 
 				c.AddUserMessage(sensorMsg)
+				verification = sensorMsg
 
 				if a.events != nil {
 					_ = a.events.Append(ctx, events.Event{
@@ -166,6 +222,7 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 				}
 			} else {
 				consecutiveSensorFailures = 0
+				verification = fmt.Sprintf("All %d verification checks passed.", len(verdicts))
 				a.emitLine("[Sensor] All %d verification checks passed.\n\n", len(verdicts))
 				if a.events != nil {
 					_ = a.events.Append(ctx, events.Event{
@@ -176,6 +233,9 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 					})
 				}
 			}
+		}
+		if err := complete(observations, verification); err != nil {
+			return "", err
 		}
 	}
 	return "", fmt.Errorf("agent reached maximum step budget (%d steps)", a.maxSteps)

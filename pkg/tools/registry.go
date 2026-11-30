@@ -13,6 +13,12 @@ type Registry struct {
 	tools map[string]Tool
 }
 
+// WorkDirCloner is implemented by custom tools that can create an independent
+// instance bound to a new workspace directory.
+type WorkDirCloner interface {
+	CloneForWorkDir(string) (Tool, error)
+}
+
 // NewRegistry initializes an empty tool registry.
 func NewRegistry() *Registry {
 	return &Registry{
@@ -98,6 +104,50 @@ func (r *Registry) SetWorkDir(dir string) {
 			setter.SetWorkingDir(dir)
 		}
 	}
+}
+
+// CloneForWorkDir creates independent tool instances rooted at dir. Unknown
+// custom tools must implement WorkDirCloner; sharing them could leak writes
+// between isolated runs.
+func (r *Registry) CloneForWorkDir(dir string) (*Registry, error) {
+	out := NewRegistry()
+	if r == nil {
+		return out, nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for name, tool := range r.tools {
+		var clone Tool
+		switch tool.(type) {
+		case *ViewFileTool:
+			clone = NewViewFileTool(dir)
+		case *WriteTool:
+			clone = NewWriteTool(dir)
+		case *ListDirTool:
+			clone = NewListTool(dir)
+		case *BashTool:
+			clone = NewBashTool(dir)
+		case *EditTool:
+			clone = NewEditFileTool(dir)
+		case *GrepTool:
+			clone = NewGrepTool(dir)
+		default:
+			cloner, ok := tool.(WorkDirCloner)
+			if !ok {
+				return nil, fmt.Errorf("tool %q cannot be isolated for a worktree", name)
+			}
+			var err error
+			clone, err = cloner.CloneForWorkDir(dir)
+			if err != nil {
+				return nil, fmt.Errorf("clone tool %q for worktree: %w", name, err)
+			}
+		}
+		if clone == nil || clone.Name() != name {
+			return nil, fmt.Errorf("clone for tool %q returned an invalid tool", name)
+		}
+		out.tools[name] = clone
+	}
+	return out, nil
 }
 
 // NewDefaultRegistry creates a registry pre-loaded with all standard tools.

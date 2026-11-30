@@ -19,7 +19,7 @@
 
 **Mobius** is a terminal-first, multi-agent harness for working on codebases. A chat begins with an **orchestrator**. It answers straightforward requests itself or delegates a scoped task to a role such as Software Engineer, Code Review, or Product Manager.
 
-Each worker has its own conversation and only the tools named in its role definition. They can work in the same directory without receiving one another's transcripts. Mobius also provides configurable execution limits, saved chats, automatic context compaction, token-cost tracking, and structured event logs.
+Each worker has its own conversation and only the tools named in its role definition. Tracked runs use separate Git worktrees when the starting repository is clean; this keeps concurrent worker edits isolated. Mobius also provides configurable execution limits, saved chats, automatic context compaction, token-cost tracking, and structured event logs.
 
 Use the fullscreen TUI in a terminal, or set `MOBIUS_PLAIN=1` for the plain REPL.
 
@@ -71,14 +71,14 @@ Use the fullscreen TUI in a terminal, or set `MOBIUS_PLAIN=1` for the plain REPL
                 │                                       │
                 ▼                                       ▼
       ┌───────────────────────┐               ┌────────────────────────┐
-      │ Selected LLM provider │               │ Shared work directory  │
-      │ and model             │               │ Role-scoped file/tools │
+      │ Selected LLM provider │               │ Per-run Git worktree   │
+      │ and model             │               │ Locked fallback       │
       └───────────────────────┘               └────────────────────────┘
 
   Persistent state:  .mobius/chats/  ·  .mobius/events/  ·  roles/  ·  config/
 ```
 
-The shared work directory is the only common worker surface: role conversations remain isolated. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) for the routing and isolation model.
+Tracked workers use their own worktree when possible; non-tracked and fallback runs use the configured shared directory. Role conversations remain isolated. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) for the routing model.
 
 ---
 
@@ -216,6 +216,27 @@ If the first argument is a directory, Mobius uses it as the working directory fo
 ```
 
 Runs a single goal on the active chat and exits.
+
+### Inspect and resume runs
+
+Delegated tasks show a run ID. From the workspace where you started the task, use:
+
+```bash
+mobius view                    # List recent runs
+mobius view <run-id>           # Show steps, tool results, and recorded file changes
+mobius diff <run-id>           # Review the isolated run's complete Git diff
+mobius merge <run-id>          # Apply and stage its changes in the original workspace
+mobius merge <run-id> --continue # Record staged conflict resolutions
+mobius continue <run-id>       # Resume an interrupted worker from its last checkpoint
+```
+
+Run history is stored in `.mobius/runs.db`. A clean Git repository gets a dedicated worktree for each tracked run, and a resumed run returns to that same worktree. If the repository is dirty, is not a Git repository, or a custom tool cannot be rebound safely, Mobius holds an exclusive workspace lock instead. In that fallback mode, other tracked Mobius runs targeting the same repository cannot edit at the same time.
+
+Use `mobius diff <run-id>` to review changes, including new untracked files. `mobius merge <run-id>` applies the diff to the original repository and stages it; it never creates a commit. The original workspace must be clean before merging. To merge another run afterward, commit or otherwise clear the first staged merge so the workspace is clean again. If Git reports conflicts, resolve and stage them in the original workspace, then run `mobius merge <run-id> --continue`. A merged run's worktree is removed after its changes are staged.
+
+The built-in file tools and shell commands are pointed at the run's worktree. This is a working-directory boundary, not an operating-system filesystem sandbox: absolute paths, `..`, or shell `cd` commands can reach outside it. The workspace lock coordinates tracked Mobius runs only; it does not block edits from an IDE or other processes.
+
+To resume, select the model shown in the run record. If Mobius stopped during a tool call, the saved timeline flags its outcome as unconfirmed. On resume, the worker gets the saved conversation and an instruction to inspect the current worktree before editing.
 
 ### Plain REPL
 

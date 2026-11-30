@@ -42,7 +42,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc llm.ToolCall) toolCallOu
 
 // runToolCalls executes all tool calls from one model turn. Independent calls run
 // concurrently; results are applied to context and telemetry in original call order.
-func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContext, step int, calls []llm.ToolCall) bool {
+func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContext, step int, calls []llm.ToolCall, observe ...func(ToolObservation)) bool {
 	if len(calls) == 0 {
 		return false
 	}
@@ -83,6 +83,9 @@ func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContex
 
 		if a.artifactStore != nil {
 			result := artifact.Intercept(a.artifactStore, a.threadID, tc.Function.Name, output)
+			for _, fn := range observe {
+				fn(ToolObservation{Call: tc, Output: result.Observation, Error: toolErr})
+			}
 			c.AddToolResult(tc.ID, result.Observation)
 			if a.events != nil {
 				_ = a.events.Append(ctx, events.Event{
@@ -100,6 +103,9 @@ func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContex
 			continue
 		}
 
+		for _, fn := range observe {
+			fn(ToolObservation{Call: tc, Output: output, Error: toolErr})
+		}
 		c.AddToolResult(tc.ID, output)
 		if a.events != nil {
 			_ = a.events.Append(ctx, events.Event{

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"mobius/internal/cli"
+	"mobius/internal/runstore"
 	"mobius/pkg/agent"
 	"mobius/pkg/events"
 	"mobius/pkg/llm"
@@ -11,6 +12,7 @@ import (
 	"mobius/pkg/roles"
 	"mobius/pkg/tools"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 
@@ -24,6 +26,10 @@ func printUsage() {
 
 Usage:
   mobius [flags] [directory] [instruction]
+  mobius [directory] view [run-id]
+  mobius [directory] diff <run-id>
+  mobius [directory] merge <run-id> [--continue]
+  mobius [directory] continue <run-id>
 
 Examples:
   mobius                              # Launch interactive TUI in current directory
@@ -58,6 +64,60 @@ func main() {
 	}
 
 	workDir, args := workDirFromArgs(os.Args[1:])
+	if len(args) > 0 && args[0] == "view" {
+		if len(args) > 2 {
+			fmt.Fprintln(os.Stderr, "Usage: mobius [directory] view [run-id]")
+			os.Exit(1)
+		}
+		runID := ""
+		if len(args) == 2 {
+			runID = args[1]
+		}
+		if err := runstore.View(context.Background(), os.Stdout, workDir, runID); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "diff" {
+		if len(args) != 2 {
+			fmt.Fprintln(os.Stderr, "Usage: mobius [directory] diff <run-id>")
+			os.Exit(1)
+		}
+		if err := runstore.Diff(context.Background(), os.Stdout, workDir, args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(args) > 0 && args[0] == "merge" {
+		if len(args) < 2 || len(args) > 3 || (len(args) == 3 && args[2] != "--continue") {
+			fmt.Fprintln(os.Stderr, "Usage: mobius [directory] merge <run-id> [--continue]")
+			os.Exit(1)
+		}
+		merge := runstore.Merge
+		if len(args) == 3 {
+			merge = runstore.ContinueMerge
+		}
+		if err := merge(context.Background(), workDir, args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Run %s changes applied and staged. Review them, then commit when ready.\n", args[1])
+		return
+	}
+	resuming := len(args) > 0 && args[0] == "continue"
+	if resuming && len(args) != 2 {
+		fmt.Fprintln(os.Stderr, "Usage: mobius [directory] continue <run-id>")
+		os.Exit(1)
+	}
+	runDB, err := runstore.Open(context.Background(), workDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer runDB.Close()
+
 	registry := tools.NewDefaultRegistry(workDir)
 
 	eventsDir := filepath.Join(workDir, ".mobius", "events")
@@ -121,11 +181,27 @@ func main() {
 	}
 
 	ctx := context.Background()
+	if resuming {
+		resumeCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
+		defer stop()
+		ws, err := orchestrator.NewWorkspace(resumeCtx, "resume", roleStore, registry, model, factory)
+		if err == nil {
+			_, err = ws.ContinueRun(resumeCtx, workDir, args[1])
+			ws.Close()
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			_ = eventStore.Close()
+			os.Exit(1)
+		}
+		return
+	}
 	app, err := cli.Boot(ctx, roleStore, registry, model, factory, eventStore, cfg, workDir)
 	if err != nil {
 		fmt.Printf("Error: Failed to open chats: %v\n", err)
 		os.Exit(1)
 	}
+	app.TrackRuns = true
 
 	if len(args) > 0 {
 		userInstruction := strings.Join(args, " ")

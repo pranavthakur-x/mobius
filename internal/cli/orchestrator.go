@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"mobius/pkg/agent"
 	"mobius/pkg/events"
@@ -27,6 +28,8 @@ type App struct {
 	Events     events.EventStore
 	ChatDir    string
 	WorkDir    string
+	TrackRuns  bool
+	workDirMu  sync.RWMutex
 }
 
 // NewApp creates session/workspace wiring for interactive and one-shot CLI.
@@ -48,6 +51,10 @@ func (a *App) SetWorkDir(dir string) (string, error) {
 	if a == nil {
 		return "", fmt.Errorf("app is required")
 	}
+	if !a.workDirMu.TryLock() {
+		return "", fmt.Errorf("wait for the current task to finish before changing the work directory")
+	}
+	defer a.workDirMu.Unlock()
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return "", fmt.Errorf("path is required")
@@ -289,5 +296,21 @@ func (a *App) DispatchUserInput(ctx context.Context, sess *session.Session, inpu
 	if sync {
 		mode = orchestrator.DispatchSync
 	}
-	return ws.Handle(ctx, input, mode)
+	if !a.TrackRuns {
+		return ws.Handle(ctx, input, mode)
+	}
+	a.workDirMu.RLock()
+	result, err := ws.HandleTracked(ctx, input, mode, sess.ID, a.WorkDir)
+	if result.Done == nil {
+		a.workDirMu.RUnlock()
+		return result, err
+	}
+	done := make(chan orchestrator.WorkerResult, 1)
+	go func(original <-chan orchestrator.WorkerResult) {
+		outcome := <-original
+		a.workDirMu.RUnlock()
+		done <- outcome
+	}(result.Done)
+	result.Done = done
+	return result, err
 }
