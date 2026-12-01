@@ -11,8 +11,6 @@ import (
 	"mobius/pkg/llm"
 	"mobius/pkg/sensors"
 	"mobius/pkg/tools"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +52,11 @@ type Agent struct {
 // NewAgent constructs an Agent configured from agent.toml with the provided LLM
 // provider, tool registry, model name, token pricing, and optional event store.
 func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pricePrompt float64, priceComp float64, eventStore events.EventStore) (*Agent, error) {
+	return NewAgentWithArtifacts(provider, registry, model, pricePrompt, priceComp, eventStore, "")
+}
+
+// NewAgentWithArtifacts places large outputs in the supplied artifact directory.
+func NewAgentWithArtifacts(provider llm.Provider, registry *tools.Registry, model string, pricePrompt, priceComp float64, eventStore events.EventStore, artifactDir string) (*Agent, error) {
 
 	// 1. Validate required core components
 	if provider == nil {
@@ -85,7 +88,7 @@ func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pri
 		return nil, fmt.Errorf("timeout_seconds must be greater than 0, got %d", agentCfg.TimeoutSeconds)
 	}
 
-	artStore, err := artifact.NewStore(".mobius/artifacts")
+	artStore, err := artifact.NewStore(artifactDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to init artifact store: %w", err)
 	}
@@ -137,24 +140,14 @@ func (a *Agent) BindWorkspace(dir string) (func(), error) {
 	}
 	a.mu.RLock()
 	currentRegistry := a.registry
-	oldSensors := a.sensorRegistry
 	a.mu.RUnlock()
 	registry, err := currentRegistry.CloneForWorkDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
-	if err != nil {
-		data = nil
-	}
-	var sensorRegistry *sensors.Registry
-	if len(data) == 0 {
-		sensorRegistry = sensors.NewRegistry()
-	} else {
-		sensorRegistry = sensors.NewRegistryFromGuide(dir, string(data))
-	}
+	sensorRegistry := sensors.LoadForDir(dir)
 	a.mu.Lock()
-	oldRegistry := a.registry
+	oldRegistry, oldSensors := a.registry, a.sensorRegistry
 	a.registry = registry
 	a.toolDefs = toolDefinitions(registry)
 	a.sensorRegistry = sensorRegistry

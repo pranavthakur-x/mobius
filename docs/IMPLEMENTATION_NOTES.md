@@ -1,54 +1,51 @@
-# Implementation Notes
+# Implementation notes
 
-This document records the recent OpenRouter configuration and resumable worker-run changes.
+## Why SQLite
 
-## Why SQLite was added
+Mobius needs a reliable record of the work a worker has finished. A message such as “I’m editing the file” is useful in chat, but resuming the worker requires its saved conversation, step number, workspace, and tool results. SQLite lets Mobius commit those together and query them later without running a separate database service.
 
-Worker progress needs to survive when the Mobius process closes or crashes. A normal in-memory conversation disappears at that point. SQLite gives Mobius a durable local record without requiring a database server or a network connection.
+The CLI normally uses one database at `<launch-directory>/.mobius/mobius.db`. If the launch directory is read-only and has no existing unified database, Mobius creates a persistent database for that workspace in the user configuration directory. Tracked runs still need access to create their worktree or acquire a workspace lock.
 
-The database lives at `.mobius/runs.db`. It stores:
+| Table | What it stores |
+| --- | --- |
+| `chats` and `chat_turns` | Chat names, active selection, deletion markers, and visible turns |
+| `orchestrations` | User request, coordinator decision, linked worker run, outcome, and restart status |
+| `runs` | Worker role, task, model, worktree, status, and latest checkpoint |
+| `events` | Tool starts and results, file changes, verification, and run status changes |
 
-- Each run's request, worker role, model, status, last saved step, workspace, and conversation checkpoint.
-- A timeline of run events, including tool starts, tool results, file changes, and verification results.
+Worker events are saved through the same event representation as other telemetry. Mobius records a tool start before running it and commits the outcome with the next checkpoint. It removes recognized secrets before writing chats and events. Large tool outputs are kept in `.mobius/artifacts/`, with a reference and a short observation saved in the event.
 
-SQLite transactions keep a saved conversation checkpoint and its corresponding events together. WAL mode and a busy timeout help concurrent readers and writers. The database file and directory are created with owner-only permissions, and saved text is passed through the existing secret-redaction code.
+SQLite uses WAL mode so readers can inspect progress during writes. The CLI shares one connection pool for chat, run, and event writes. Write transactions reserve the writer up front and wait up to five seconds for a busy database.
 
-The `internal/runstore` package owns database setup, schema upgrades, run records, locks, history viewing, Git diffs, and merge operations. Schema upgrades add the new run metadata to an existing database, so users do not need to delete earlier run history.
+## Existing workspaces
 
-## How a tracked run is saved and resumed
+Mobius now uses `.mobius/mobius.db` as its only database for chats, events, orchestrations, and runs. For a workspace with history in `.mobius/chats/`, `.mobius/events/`, or `.mobius/runs.db`, use a build with the legacy importer once before switching to this version. Keep the originals until you have verified the imported history.
 
-The CLI turns on run tracking for normal chats. When the orchestrator delegates a task, Mobius creates a run record before the worker starts. The agent reports tool starts and completed steps to the run store. If Mobius stops during a tool call, the event remains visible as having an unconfirmed outcome. On resume, the model is told to inspect the workspace instead of blindly repeating that tool call.
+The database belongs to the launch workspace. Changing the tool directory during a session keeps chat and run history in that database.
 
-The worker conversation, selected role, model, and workspace are saved. `mobius continue <run-id>` restores them and continues the same run. A per-run operating-system lock prevents two Mobius processes from continuing one run simultaneously.
+## Worker resume and worktrees
 
-## How worker file conflicts are reduced
+A new worktree run starts with its role instructions and the current task. This avoids carrying instructions from an earlier worktree whose edits may still be unmerged. When a worker resumes, Mobius restores the saved conversation, uses the saved model and workspace, and asks the worker to inspect files if a tool might have been interrupted. Each orchestration request is recorded before routing, followed by its structured decision and linked worker run. Worker outcomes are added back to the coordinator's compact routing memory, which is restored when that chat loads. `orchestration continue` resumes the linked worker, uses a saved decision when dispatch had not started, or retries routing from the saved request when the process stopped before a decision was saved.
 
-For a clean Git repository, each tracked run gets its own Git worktree created from the starting commit. Tool instances and verification commands are pointed at that worktree. The saved worktree path lets a resumed run return to the same files.
+Clean Git repositories use a separate worktree for each run. Mobius ignores its own untracked runtime files when checking cleanliness. Dirty and non-Git directories use an exclusive workspace lock. Worker claims stay held until history, tool bindings, and locks are cleaned up. Built-in file tools use Go's rooted filesystem access to reject paths and symlinks that lead outside the workspace. Shell commands still use the host shell and inherit the Mobius process's permissions.
 
-If the repository has uncommitted changes, is not a Git repository, or a custom tool cannot make an independent copy for the worktree, Mobius uses the original folder under an exclusive workspace lock. Custom tools can support independent worktrees by implementing `tools.WorkDirCloner`.
+## Commands
 
-Worktrees are a working-directory boundary, not an operating-system sandbox. A shell command or absolute file path can still access files outside its assigned worktree. The lock coordinates tracked Mobius runs; it does not block edits made by an IDE or another program.
+Run these from the workspace where you launched Mobius, or put that workspace before `runs`.
 
-## Inspecting and merging run changes
+| Command | What it does |
+| --- | --- |
+| `mobius runs view [run-id]` | List runs or show one run's history |
+| `mobius runs diff <run-id>` | Read the worktree changes |
+| `mobius runs continue <run-id> [--model <model>]` | Continue from the saved worker checkpoint |
+| `mobius runs merge <run-id>` | Apply the worktree changes to the original repository and stage them |
+| `mobius runs merge <run-id> --continue` | Record a merge after you resolve and stage conflicts |
+| `mobius runs discard <run-id>` | Remove the inactive worktree and keep the run history |
+| `mobius orchestration view <orchestration-id>` | Show the saved coordinator request, decision, worker link, and result |
+| `mobius orchestration continue <orchestration-id>` | Resume the linked worker or recover the saved coordinator decision |
 
-Use these commands from the same workspace where the run was started:
+View and diff open existing history without initializing storage. A merge streams its patch to a temporary file and caps the patch at 256 MiB. Git stages the result for review. A merge conflict blocks new tracked runs in the affected repository until it is resolved or the original Git workspace is restored and the run is discarded.
 
-```bash
-mobius view [run-id]             # List runs or inspect one run's timeline
-mobius diff <run-id>             # Review tracked and new files changed by a worktree run
-mobius merge <run-id>            # Apply and stage a run's changes in the original repository
-mobius merge <run-id> --continue # Finish after resolving and staging a Git conflict
-mobius continue <run-id>         # Resume an interrupted run
-```
+## OpenRouter
 
-Merge does not create a Git commit. The original repository must be clean before a normal merge. The changes are staged for the user to review and commit. If Git reports a conflict, resolve and stage the files, then use `merge --continue`. Mobius blocks new tracked runs in that Git repository until the conflict is completed.
-
-## OpenRouter free model configuration
-
-The built-in OpenRouter endpoint is `https://openrouter.ai/api/v1`. The configured OpenRouter default and catalog use `openrouter/free`, and its configured prompt and completion prices are zero. `OPENROUTER_API_KEY` is read from the environment; keep its value in the local `.env` file and never add the secret to the repository. Other provider definitions remain available in the model configuration.
-
-## Verification performed
-
-The run-store tests cover database upgrades, worktree creation and resume, shared-workspace lock contention, diffs containing new files, staged merges, and conflict continuation. Agent and tool tests cover binding independent tool instances to a worktree. An orchestrator-level test checks that a delegated worker writes into its worktree and that its changes can then be merged.
-
-The focused runstore, tools, agent, and orchestrator tests pass, including race-enabled runs. `go build ./...` and `go vet ./...` pass. On macOS, the full suite still fails in the unrelated existing `pkg/roles.TestLoadAllowsInternalSymlink` test because of its temporary-directory symlink path.
+The OpenRouter configuration keeps `openrouter/free` as the default at `https://openrouter.ai/api/v1`. The previous model entries are also in the catalog for compatibility with existing settings and saved runs. Set `OPENROUTER_API_KEY` in the local `.env`.

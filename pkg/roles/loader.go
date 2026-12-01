@@ -242,7 +242,7 @@ func loadDepartments(ctx context.Context, root string, roles map[string]Role, id
 	deptDir := filepath.Join(root, "departments")
 	dirFile, err := openDirInside(root, deptDir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return []Department{}, nil
 		}
 		return nil, err

@@ -29,7 +29,7 @@ mobius/
 ├── pkg/                         # Public Go SDK packages
 │   ├── agent/                   # State machine, step loop, budget enforcement
 │   ├── agentctx/                # Token sensor, 8-section checkpoint summarizer, compactor
-│   ├── events/                  # Append-only JSONL EventStore telemetry
+│   ├── events/                  # Event types and storage interface
 │   ├── llm/                     # Multi-provider client adapters (OpenAI, DeepSeek, Claude)
 │   ├── orchestrator/            # Multi-agent team coordination & workspace scheduling
 │   ├── roles/                   # Drop-in YAML role & department loader and validator
@@ -139,5 +139,5 @@ The execution loop follows the Reason-Act-Observe state machine:
 
 ## 6. Telemetry & Event Store (`pkg/events`)
 
-* Durable, append-only JSONL log per thread (`.mobius/events/<thread_id>.jsonl`).
+* Durable event timeline per thread in `.mobius/mobius.db`.
 * Records all lifecycle events: `EventUserMessage`, `EventAssistantMessage`, `EventToolCall`, `EventToolResult`, with exact token counts and timestamps for offline analysis and trajectory replay.

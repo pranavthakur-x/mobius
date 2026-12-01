@@ -2,15 +2,18 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	"mobius/internal/runstore"
+	"mobius/internal/testgit"
 	"mobius/pkg/agent"
+	"mobius/pkg/events"
 	"mobius/pkg/llm"
 	"mobius/pkg/roles"
 	"mobius/pkg/tools"
@@ -19,6 +22,8 @@ import (
 type worktreeProvider struct {
 	mu          sync.Mutex
 	workerCalls int
+	interrupt   bool
+	resuming    bool
 }
 
 func (p *worktreeProvider) Name() string { return "worktree-test" }
@@ -29,6 +34,14 @@ func (p *worktreeProvider) Generate(_ context.Context, request *llm.ChatRequest)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.resuming {
+		for _, message := range request.Message {
+			if message.Role == llm.RoleTool && strings.Contains(message.Content, "created.txt") {
+				return &llm.ChatResponse{Content: "resumed from the saved tool result"}, nil
+			}
+		}
+		return nil, fmt.Errorf("saved tool result missing from resumed conversation")
+	}
 	p.workerCalls++
 	if p.workerCalls == 1 {
 		return &llm.ChatResponse{ToolCalls: []llm.ToolCall{{
@@ -40,52 +53,50 @@ func (p *worktreeProvider) Generate(_ context.Context, request *llm.ChatRequest)
 			},
 		}}}, nil
 	}
+	if p.interrupt {
+		return nil, context.Canceled
+	}
 	return &llm.ChatResponse{Content: "done"}, nil
 }
 
 func TestTrackedDispatchWritesToWorktreeUntilMerged(t *testing.T) {
 	chdirModuleRoot(t)
-	workspace := newCleanGitWorkspace(t)
-	store, err := roles.Open(context.Background(), "roles")
+	workspace := testgit.New(t)
+	db, err := runstore.New(context.Background(), workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	provider := &worktreeProvider{}
-	base := tools.NewDefaultRegistry(workspace)
-	model := ModelSpec{Name: "test-model", Provider: provider}
-	factory := func(registry *tools.Registry, model ModelSpec) (*agent.Agent, error) {
-		worker, err := agent.NewAgent(provider, registry, model.Name, 0, 0, nil)
-		if err == nil {
-			worker.SetLineHook(func(string) {})
-		}
-		return worker, err
-	}
-	ws, err := NewWorkspace(context.Background(), "tracked-worktree-test", store, base, model, factory)
-	if err != nil {
-		t.Fatal(err)
-	}
+	defer db.Close()
+	ws := worktreeTestWorkspace(t, workspace, db, &worktreeProvider{})
 	defer ws.Close()
 
-	result, err := ws.HandleTracked(context.Background(), "*Software Engineer create a file", DispatchSync, "chat-test", workspace)
+	result, err := ws.HandleStored(context.Background(), "*Software Engineer create a file", DispatchSync, "chat-test", workspace, db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(result.Reply, "mobius diff") {
+	if !strings.Contains(result.Reply, "mobius runs diff") {
 		t.Fatalf("dispatch reply lacks isolated-run guidance: %q", result.Reply)
 	}
-	var runID string
-	for _, field := range strings.Fields(result.Reply) {
-		if strings.HasPrefix(field, "run_") {
-			runID = field
-			break
-		}
-	}
-	if runID == "" {
-		t.Fatalf("dispatch reply lacks run ID: %q", result.Reply)
-	}
+	runID := runIDFromReply(t, result.Reply)
 	if _, err := os.Stat(filepath.Join(workspace, "created.txt")); !os.IsNotExist(err) {
 		t.Fatalf("worker wrote into original workspace before merge: %v", err)
 	}
+	record, err := db.Lookup(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := db.GetEvents(context.Background(), record.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := map[events.EventType]int{}
+	for _, event := range log {
+		count[event.Type]++
+	}
+	if count[events.EventToolStarted] != 1 || count[events.EventToolResult] != 1 || count[events.EventFileChanged] != 1 {
+		t.Fatalf("expected one event per tool result, start, and file change: %+v", count)
+	}
+
 	var diff strings.Builder
 	if err := runstore.Diff(context.Background(), &diff, workspace, runID); err != nil {
 		t.Fatal(err)
@@ -102,36 +113,102 @@ func TestTrackedDispatchWritesToWorktreeUntilMerged(t *testing.T) {
 	}
 }
 
-func newCleanGitWorkspace(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	runGit(t, dir, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(".mobius/\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, dir, "add", ".gitignore", "main.go")
-	tree := runGit(t, dir, "write-tree")
-	commitData := "tree " + tree + "\nauthor Test <test@example.invalid> 0 +0000\ncommitter Test <test@example.invalid> 0 +0000\n\ninitial\n"
-	cmd := exec.Command("git", "-C", dir, "hash-object", "-w", "-t", "commit", "--stdin")
-	cmd.Stdin = strings.NewReader(commitData)
-	output, err := cmd.CombinedOutput()
+func TestTrackedWorkerResumesFromReopenedDatabase(t *testing.T) {
+	chdirModuleRoot(t)
+	ctx := context.Background()
+	workspace := testgit.New(t)
+	db, err := runstore.New(ctx, workspace)
 	if err != nil {
-		t.Fatalf("create base commit: %v\n%s", err, output)
+		t.Fatal(err)
 	}
-	runGit(t, dir, "update-ref", "refs/heads/main", strings.TrimSpace(string(output)))
-	runGit(t, dir, "symbolic-ref", "HEAD", "refs/heads/main")
-	return dir
+	defer db.Close()
+	ws := worktreeTestWorkspace(t, workspace, db, &worktreeProvider{interrupt: true})
+	defer ws.Close()
+	result, err := ws.HandleStored(ctx, "*Software Engineer create a file", DispatchSync, "chat-test", workspace, db)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected interruption, got %v", err)
+	}
+	runID := runIDFromReply(t, result.Reply)
+	initial, err := db.Lookup(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initial.Status != "interrupted" || initial.Step != 1 {
+		t.Fatalf("interrupted run = %s, step %d", initial.Status, initial.Step)
+	}
+	_, orchestrationID, found := strings.Cut(result.Reply, "\nOrchestration: ")
+	if !found || !runstore.IsOrchestrationID(orchestrationID) {
+		t.Fatalf("dispatch reply lacks an orchestration ID: %q", result.Reply)
+	}
+	ws.Close()
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := runstore.New(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	restarted := worktreeTestWorkspace(t, workspace, reopened, &worktreeProvider{resuming: true})
+	defer restarted.Close()
+	parent, err := reopened.LookupOrchestration(ctx, orchestrationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.WorkerRunID != runID || parent.Status != "interrupted" || parent.Error == "" {
+		t.Fatalf("saved orchestration = %+v", parent)
+	}
+	answer, err := restarted.ContinueStoredOrchestration(ctx, reopened, parent)
+	if err != nil || answer != "resumed from the saved tool result" {
+		t.Fatalf("resume answer = %q, error = %v", answer, err)
+	}
+	final, err := reopened.Lookup(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.Status != "completed" || final.Step != 2 || final.ExecutionWorkspace != initial.ExecutionWorkspace {
+		t.Fatalf("resumed run = %s, step %d, workspace %s", final.Status, final.Step, final.ExecutionWorkspace)
+	}
+	if err := restarted.RestoreMemory(ctx, reopened, "chat-test"); err != nil {
+		t.Fatal(err)
+	}
+	recent := restarted.recentSnapshot()
+	want := recentTurn{Role: "engineering/software_engineer", Content: answer}
+	if len(recent) == 0 || recent[len(recent)-1] != want {
+		t.Fatalf("restored orchestration history = %+v, want the worker's answer", recent)
+	}
 }
 
-func runGit(t *testing.T, dir string, args ...string) string {
+func worktreeTestWorkspace(t *testing.T, workspace string, db *runstore.Store, provider *worktreeProvider) *Workspace {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	output, err := cmd.CombinedOutput()
+	store, err := roles.Open(context.Background(), "roles")
 	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(output))
+	base := tools.NewDefaultRegistry(workspace)
+	model := ModelSpec{Name: "test-model", Provider: provider}
+	factory := func(registry *tools.Registry, model ModelSpec) (*agent.Agent, error) {
+		worker, err := agent.NewAgentWithArtifacts(provider, registry, model.Name, 0, 0, db, filepath.Join(workspace, ".mobius", "artifacts"))
+		if err == nil {
+			worker.SetLineHook(func(string) {})
+		}
+		return worker, err
+	}
+	ws, err := NewWorkspace(context.Background(), "tracked-worktree-test", store, base, model, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func runIDFromReply(t *testing.T, reply string) string {
+	t.Helper()
+	for _, field := range strings.Fields(reply) {
+		if runstore.IsRunID(field) {
+			return field
+		}
+	}
+	t.Fatalf("dispatch reply lacks run ID: %q", reply)
+	return ""
 }

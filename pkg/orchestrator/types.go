@@ -20,12 +20,12 @@ type AgentFactory func(registry *tools.Registry, model ModelSpec) (*agent.Agent,
 
 // Decision is a parsed orchestrator routing payload.
 type Decision struct {
-	Think  string
-	Action string
-	Reply  string
-	TeamID string
-	RoleID string
-	Task   string
+	Think  string `json:"think,omitempty"`
+	Action string `json:"action"`
+	Reply  string `json:"reply,omitempty"`
+	TeamID string `json:"team_id"`
+	RoleID string `json:"role_id"`
+	Task   string `json:"task"`
 }
 
 // DispatchMode controls whether Handle waits for workers.

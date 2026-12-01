@@ -46,7 +46,7 @@ go build ./cmd/mobius
    * `pkg/agentctx`: Token estimation, prompt templates, checkpoint summarizer, and compactor.
    * `pkg/artifact`: Disk-backed artifact offloading and truncation interceptor.
    * `pkg/budget`: Token metering and spend limits.
-   * `pkg/events`: Telemetry and JSONL event store.
+   * `pkg/events`: Telemetry types and storage interface.
    * `pkg/llm`: Provider adapters and multi-provider interfaces.
    * `pkg/tools`: Standardized agent tool implementations.
 3. **Idiomatic Go**: Use `camelCase` for internal variables/functions, `PascalCase` for exported identifiers. Avoid `snake_case`.

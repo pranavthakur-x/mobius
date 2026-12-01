@@ -3,72 +3,64 @@ package runstore
 import (
 	"bytes"
 	"context"
-	"database/sql"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"mobius/internal/testgit"
+	"mobius/pkg/events"
 	"mobius/pkg/llm"
+	"mobius/pkg/session"
 )
 
-func TestOpenMigratesExistingRunDatabase(t *testing.T) {
+func TestChatsAndEventsReloadFromSQLite(t *testing.T) {
 	ctx := context.Background()
 	workspace := t.TempDir()
-	dir := filepath.Join(workspace, ".mobius")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "runs.db")))
+	store, err := New(ctx, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE runs (
-		id TEXT PRIMARY KEY NOT NULL, chat_id TEXT NOT NULL, team_id TEXT NOT NULL,
-		role_id TEXT NOT NULL, workspace TEXT NOT NULL, user_request TEXT NOT NULL,
-		task TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
-		last_completed_step INTEGER NOT NULL DEFAULT 0, checkpoint_json TEXT,
-		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`)
-	if err != nil {
-		db.Close()
+	defer store.Close()
+	if err := store.EnsureChat(ctx, "chat", "New Chat"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE run_events (
-		id INTEGER PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-		step INTEGER NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL,
-		created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)`)
-	if err != nil {
-		db.Close()
+	if _, err := store.AppendTurn(ctx, "chat", "New Chat", session.TranscriptTurn{Role: "user", Text: "review the config"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`INSERT INTO runs (id, chat_id, team_id, role_id, workspace, user_request, task, model, status, checkpoint_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, "run_123_abcdef123456", "chat", "team", "role", workspace, "request", "task", "model", "interrupted", `[]`)
-	if err != nil {
-		db.Close()
+	if err := store.Append(ctx, events.Event{ThreadID: "chat", Type: events.EventUserMessage, Content: "sk-testsecret123456"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Close(); err != nil {
+	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
 
-	upgraded, err := Open(ctx, workspace)
+	reopened, err := New(ctx, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer upgraded.Close()
-	record, err := readRecord(ctx, upgraded, "run_123_abcdef123456")
-	if err != nil {
+	defer reopened.Close()
+	chats, active, err := reopened.LoadChats(ctx)
+	if err != nil || len(chats) != 1 || active != "chat" || chats[0].Name != "review the config" ||
+		len(chats[0].Turns) != 1 || chats[0].Turns[0].Text != "review the config" {
+		t.Fatalf("saved chats = %+v, active %q, error %v", chats, active, err)
+	}
+	log, err := reopened.GetEvents(ctx, "chat")
+	if err != nil || len(log) != 1 || log[0].Content != "[REDACTED]" {
+		t.Fatalf("saved events = %+v, error %v", log, err)
+	}
+	if err := reopened.DeleteChat(ctx, "chat"); err != nil {
 		t.Fatal(err)
 	}
-	if record.ExecutionWorkspace != workspace || record.Isolation != IsolationShared {
-		t.Fatalf("migrated run = %+v", record)
+	if chats, _, err := reopened.LoadChats(ctx); err != nil || len(chats) != 0 {
+		t.Fatalf("chats after deletion = %+v, error %v", chats, err)
 	}
 }
 
 func TestStartResumeAndMergeWorktree(t *testing.T) {
 	ctx := context.Background()
-	workspace := newGitWorkspace(t)
+	workspace := testgit.New(t)
 	run, err := Start(ctx, Record{Workspace: workspace, ChatID: "chat", TeamID: "engineering", RoleID: "software_engineer", Request: "change files", Task: "change files", Model: "test-model", Messages: []llm.Message{{Role: llm.RoleUser, Content: "change files"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -107,7 +99,7 @@ func TestStartResumeAndMergeWorktree(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workspace, "new.txt")); err != nil {
 		t.Fatalf("new file was not merged: %v", err)
 	}
-	status := gitTest(t, workspace, "status", "--porcelain")
+	status := testgit.Run(t, workspace, "status", "--porcelain")
 	if !strings.Contains(status, "M  main.go") || !strings.Contains(status, "A  new.txt") {
 		t.Fatalf("merge did not stage changes:\n%s", status)
 	}
@@ -118,7 +110,7 @@ func TestStartResumeAndMergeWorktree(t *testing.T) {
 
 func TestSharedWorkspaceLockSerializesRuns(t *testing.T) {
 	ctx := context.Background()
-	workspace := newGitWorkspace(t)
+	workspace := testgit.New(t)
 	if err := os.WriteFile(filepath.Join(workspace, "local.txt"), []byte("dirty\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +144,7 @@ func TestSharedWorkspaceLockSerializesRuns(t *testing.T) {
 
 func TestWorktreeResumeKeepsSavedPathAndLock(t *testing.T) {
 	ctx := context.Background()
-	workspace := newGitWorkspace(t)
+	workspace := testgit.New(t)
 	run, err := Start(ctx, Record{Workspace: workspace, Messages: []llm.Message{{Role: llm.RoleUser, Content: "task"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +169,7 @@ func TestWorktreeResumeKeepsSavedPathAndLock(t *testing.T) {
 
 func TestMergeConflictBlocksRunsUntilResolutionContinues(t *testing.T) {
 	ctx := context.Background()
-	workspace := newGitWorkspace(t)
+	workspace := testgit.New(t)
 	run, err := Start(ctx, Record{Workspace: workspace, Messages: []llm.Message{{Role: llm.RoleUser, Content: "task"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +181,10 @@ func TestMergeConflictBlocksRunsUntilResolutionContinues(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\n// base update\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	commitTestChange(t, workspace, "base update")
+	if err := os.WriteFile(filepath.Join(workspace, ".git", "info", "exclude"), []byte(".mobius/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testgit.Snapshot(t, workspace, "base update")
 	if err := run.Mark(ctx, "completed", "done"); err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +198,7 @@ func TestMergeConflictBlocksRunsUntilResolutionContinues(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\n// resolved\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	gitTest(t, workspace, "add", "main.go")
+	testgit.Run(t, workspace, "add", "main.go")
 	if err := ContinueMerge(ctx, workspace, run.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -224,55 +219,40 @@ func (r *Run) CloseAndMarkCompleted(ctx context.Context) error {
 	return nil
 }
 
-func newGitWorkspace(t *testing.T) string {
-	t.Helper()
-	workspace := t.TempDir()
-	gitTest(t, workspace, "init", "-b", "main")
-	if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte(".mobius/\n"), 0o644); err != nil {
+func TestInspectEmptyWorkspaceDoesNotCreateStorage(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	if err := View(ctx, io.Discard, dir, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, "main.go"), []byte("package main\n// initial\n"), 0o644); err != nil {
+	if err := Diff(ctx, io.Discard, dir, "run_123_abcdef123456"); err != nil {
 		t.Fatal(err)
 	}
-	gitTest(t, workspace, "add", ".gitignore", "main.go")
-	tree := gitTest(t, workspace, "write-tree")
-	commitData := "tree " + tree + "\nauthor Mobius Tests <mobius-test@example.invalid> 0 +0000\ncommitter Mobius Tests <mobius-test@example.invalid> 0 +0000\n\ninitial\n"
-	commit := gitInputTest(t, workspace, commitData, "hash-object", "-w", "-t", "commit", "--stdin")
-	gitTest(t, workspace, "update-ref", "refs/heads/main", commit)
-	gitTest(t, workspace, "symbolic-ref", "HEAD", "refs/heads/main")
-	return workspace
+	if _, err := os.Stat(filepath.Join(dir, ".mobius")); !os.IsNotExist(err) {
+		t.Fatalf("inspection touched the workspace: %v", err)
+	}
 }
 
-func commitTestChange(t *testing.T, workspace, message string) {
-	t.Helper()
-	gitTest(t, workspace, "add", "-A")
-	tree := gitTest(t, workspace, "write-tree")
-	parent := gitTest(t, workspace, "rev-parse", "HEAD")
-	cmd := exec.Command("git", "-C", workspace, "-c", "user.name=Mobius Tests", "-c", "user.email=mobius-test@example.invalid", "commit-tree", tree, "-p", parent, "-m", message)
-	output, err := cmd.CombinedOutput()
+func TestDiscardWorktreeKeepsHistory(t *testing.T) {
+	ctx := context.Background()
+	dir := testgit.New(t)
+	run, err := Start(ctx, Record{Workspace: dir})
 	if err != nil {
-		t.Fatalf("git commit-tree: %v\n%s", err, output)
+		t.Fatal(err)
 	}
-	gitTest(t, workspace, "update-ref", "refs/heads/main", strings.TrimSpace(string(output)))
-}
-
-func gitTest(t *testing.T, workspace string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", workspace}, args...)...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+	defer run.Close()
+	if err := Discard(ctx, dir, run.ID); err == nil {
+		t.Fatal("discard acquired an active run")
 	}
-	return strings.TrimSpace(string(output))
-}
-
-func gitInputTest(t *testing.T, workspace, input string, args ...string) string {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", workspace}, args...)...)
-	cmd.Stdin = strings.NewReader(input)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
+	run.Close()
+	if err := Discard(ctx, dir, run.ID); err != nil {
+		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(output))
+	if _, err := os.Stat(run.WorktreeRoot); !os.IsNotExist(err) {
+		t.Fatalf("discarded worktree still exists: %v", err)
+	}
+	var view bytes.Buffer
+	if err := View(ctx, &view, dir, run.ID); err != nil || !strings.Contains(view.String(), "discarded") {
+		t.Fatalf("discarded run history %q, error %v", view.String(), err)
+	}
 }

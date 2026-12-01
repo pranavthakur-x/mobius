@@ -75,7 +75,7 @@ Use the fullscreen TUI in a terminal, or set `MOBIUS_PLAIN=1` for the plain REPL
       │ and model             │               │ Locked fallback       │
       └───────────────────────┘               └────────────────────────┘
 
-  Persistent state:  .mobius/chats/  ·  .mobius/events/  ·  roles/  ·  config/
+  Persistent state:  .mobius/mobius.db  ·  .mobius/artifacts/  ·  roles/  ·  config/
 ```
 
 Tracked workers use their own worktree when possible; non-tracked and fallback runs use the configured shared directory. Role conversations remain isolated. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) for the routing model.
@@ -105,8 +105,8 @@ Tracked workers use their own worktree when possible; non-tracked and fallback r
 
 ### Chat persistence (`pkg/session`)
 
-- Transcripts under `.mobius/chats/` with an index for switch / delete.
-- Legacy `.mobius/events/*.jsonl` can be imported on boot; deleted chat IDs are not re-imported.
+- Chat lists, active selection, and transcripts live in the workspace database.
+- This version uses `.mobius/mobius.db`. If a workspace still has data only in the old files, open it once with a Mobius build that includes the legacy importer before switching to this version.
 
 ### Autonomous ReAct runtime (`pkg/agent`)
 
@@ -124,7 +124,7 @@ Tracked workers use their own worktree when possible; non-tracked and fallback r
 
 ### Telemetry (`pkg/events`)
 
-- Append-only JSONL per thread under `.mobius/events/`.
+- Events are saved per thread in the workspace SQLite database. Large tool outputs stay in `.mobius/artifacts/`.
 
 ---
 
@@ -151,7 +151,7 @@ mobius/
 ├── pkg/                         # Public Go SDK
 │   ├── agent/                   # ReAct loop
 │   ├── agentctx/                # Context compaction
-│   ├── events/                  # JSONL EventStore
+│   ├── events/                  # Event types and storage interface
 │   ├── llm/                     # Providers, connections, keystore
 │   ├── orchestrator/            # Workspace, teams, routing
 │   ├── roles/                   # YAML loader & store
@@ -219,24 +219,29 @@ Runs a single goal on the active chat and exits.
 
 ### Inspect and resume runs
 
-Delegated tasks show a run ID. From the workspace where you started the task, use:
+Delegated tasks show a run ID. Run these commands from the directory where you launched Mobius, or supply that directory before `runs`:
 
 ```bash
-mobius view                    # List recent runs
-mobius view <run-id>           # Show steps, tool results, and recorded file changes
-mobius diff <run-id>           # Review the isolated run's complete Git diff
-mobius merge <run-id>          # Apply and stage its changes in the original workspace
-mobius merge <run-id> --continue # Record staged conflict resolutions
-mobius continue <run-id>       # Resume an interrupted worker from its last checkpoint
+mobius runs view
+mobius runs view <run-id>
+mobius runs diff <run-id>
+mobius runs merge <run-id>
+mobius runs merge <run-id> --continue
+mobius runs continue <run-id>
+mobius runs discard <run-id>
+mobius orchestration view <orchestration-id>
+mobius orchestration continue <orchestration-id>
 ```
 
-Run history is stored in `.mobius/runs.db`. A clean Git repository gets a dedicated worktree for each tracked run, and a resumed run returns to that same worktree. If the repository is dirty, is not a Git repository, or a custom tool cannot be rebound safely, Mobius holds an exclusive workspace lock instead. In that fallback mode, other tracked Mobius runs targeting the same repository cannot edit at the same time.
+Chats, orchestration decisions, worker checkpoints, and events share `.mobius/mobius.db`. Delegation replies include both a worker run ID and an orchestration ID. `orchestration view` shows the saved request, routing decision, linked worker run, and outcome. `orchestration continue` resumes that worker or repeats the saved routing decision if a worker run had not started yet. Changing the tool directory inside a chat keeps the database in the launch workspace and saves the new tool directory with each run.
 
-Use `mobius diff <run-id>` to review changes, including new untracked files. `mobius merge <run-id>` applies the diff to the original repository and stages it; it never creates a commit. The original workspace must be clean before merging. To merge another run afterward, commit or otherwise clear the first staged merge so the workspace is clean again. If Git reports conflicts, resolve and stage them in the original workspace, then run `mobius merge <run-id> --continue`. A merged run's worktree is removed after its changes are staged.
+A tracked run in a clean Git repository gets its own worktree. In a dirty repository, a non-Git directory, or a run with a tool that cannot be rebound, Mobius locks the shared workspace. Built-in file tools stay within their assigned folder. Shell commands run with that folder as their starting directory and still have the permissions of the Mobius process.
 
-The built-in file tools and shell commands are pointed at the run's worktree. This is a working-directory boundary, not an operating-system filesystem sandbox: absolute paths, `..`, or shell `cd` commands can reach outside it. The workspace lock coordinates tracked Mobius runs only; it does not block edits from an IDE or other processes.
+Use `runs diff` to review the worktree changes. `runs merge` applies and stages them in a clean original repository without creating a commit. After a conflict, resolve and stage the files, then use `runs merge <run-id> --continue`. `runs discard` deletes an inactive run's worktree and leaves its history available.
 
-To resume, select the model shown in the run record. If Mobius stopped during a tool call, the saved timeline flags its outcome as unconfirmed. On resume, the worker gets the saved conversation and an instruction to inspect the current worktree before editing.
+Resume uses the run's saved model and workspace. Use `--model <model>` to choose another configured model. If the previous process stopped during a tool call, inspect the timeline for an unconfirmed outcome.
+
+See [Implementation notes](docs/IMPLEMENTATION_NOTES.md) for the database and migration details.
 
 ### Plain REPL
 

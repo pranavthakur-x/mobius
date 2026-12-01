@@ -17,7 +17,7 @@ func NewStore(dir string) (*Store, error) {
 	if dir == "" {
 		dir = ".mobius/artifacts"
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create artifact dir: %w", err)
 	}
 	return &Store{dir: dir}, nil
@@ -29,7 +29,7 @@ func (s *Store) Save(threadID, content string) (artID string, refPath string, er
 	filename := fmt.Sprintf("%s_%s.txt", threadID, artID)
 	refPath = filepath.Join(s.dir, filename)
 
-	if err := os.WriteFile(refPath, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(refPath, []byte(content), 0600); err != nil {
 		return "", "", fmt.Errorf("failed to write artifact: %w", err)
 	}
 	return artID, fmt.Sprintf("artifact://%s", filename), nil

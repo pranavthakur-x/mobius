@@ -2,11 +2,9 @@ package cli
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"strings"
 
-	"mobius/pkg/events"
+	"mobius/internal/runstore"
 	"mobius/pkg/llm"
 	"mobius/pkg/orchestrator"
 	"mobius/pkg/roles"
@@ -15,17 +13,14 @@ import (
 	"mobius/pkg/tools"
 )
 
-// Boot opens saved chats from .mobius/chats, or starts one empty chat.
-func Boot(ctx context.Context, roleStore *roles.Store, base *tools.Registry, model orchestrator.ModelSpec, factory orchestrator.AgentFactory, ev events.EventStore, cfg *llm.Config, workDir string) (*App, error) {
-	dir := ".mobius/chats"
-	_ = session.ImportEventChats(dir, ".mobius/events")
-	records, active, err := session.LoadChats(dir)
+// Boot opens saved chats from the workspace database, or starts an empty chat.
+func Boot(ctx context.Context, roleStore *roles.Store, base *tools.Registry, model orchestrator.ModelSpec, factory orchestrator.AgentFactory, store *runstore.Store, cfg *llm.Config, workDir string) (*App, error) {
+	records, active, err := store.LoadChats(ctx)
 	if err != nil {
 		return nil, err
 	}
 	reg := orchestrator.NewWorkspaceRegistry()
 	var manager *session.Manager
-	var freshID string
 	for _, rec := range records {
 		ws, sess, err := newChatWorkspace(ctx, roleStore, base, model, factory, rec.Name, workDir)
 		if err != nil {
@@ -34,39 +29,39 @@ func Boot(ctx context.Context, roleStore *roles.Store, base *tools.Registry, mod
 		sess.ID = rec.ID
 		sess.MarkStarted(rec.Name)
 		replayTurns(sess, rec.Turns)
+		if err := ws.RestoreMemory(ctx, store, rec.ID); err != nil {
+			ws.Close()
+			reg.Each(func(w *orchestrator.Workspace) { w.Close() })
+			return nil, err
+		}
 		if manager == nil {
 			manager = session.NewManager(sess)
 		} else {
 			manager.AddSession(sess)
 		}
 		reg.Register(sess.ID, ws)
-		if freshID == "" && len(rec.Turns) == 0 && strings.TrimSpace(rec.Name) == "New Chat" {
-			freshID = rec.ID
-		}
 	}
-	if manager == nil || freshID == "" {
+	if manager == nil {
 		ws, sess, err := newChatWorkspace(ctx, roleStore, base, model, factory, "New Chat", workDir)
 		if err != nil {
 			return nil, err
 		}
-		if err := session.EnsureChat(dir, sess.ID, sess.Name()); err != nil {
+		if err := store.EnsureChat(ctx, sess.ID, sess.Name()); err != nil {
 			return nil, err
 		}
 		reg.Register(sess.ID, ws)
-		if manager == nil {
-			manager = session.NewManager(sess)
-		} else {
-			manager.AddSession(sess)
-			_, _ = manager.SwitchSession(sess.ID)
-		}
-	} else if _, err := manager.SwitchSession(freshID); err != nil && active != "" {
+		manager = session.NewManager(sess)
+	} else if active != "" {
 		_, _ = manager.SwitchSession(active)
 	}
-	app := NewApp(manager, reg, roleStore, base, cfg, ev)
+	app := NewApp(manager, reg, roleStore, base, cfg, store)
+	app.Chats = store
+	app.runStore = store
+	app.artifactDir = store.ArtifactDir()
 	if strings.TrimSpace(workDir) == "" {
 		workDir = "."
 	}
-	app.WorkDir = workDir
+	app.workDir = workDir
 	return app, nil
 }
 
@@ -79,9 +74,7 @@ func newChatWorkspace(ctx context.Context, roleStore *roles.Store, base *tools.R
 	if strings.TrimSpace(workDir) == "" {
 		workDir = "."
 	}
-	if data, err := os.ReadFile(filepath.Join(workDir, "AGENTS.md")); err == nil {
-		sess.Agent.SetSensors(sensors.NewRegistryFromGuide(workDir, string(data)))
-	}
+	sess.Agent.SetSensors(sensors.LoadForDir(workDir))
 	if name == "" {
 		name = "New Chat"
 	}
@@ -105,14 +98,14 @@ func replayTurns(sess *session.Session, turns []session.TranscriptTurn) {
 
 // RememberTurn appends one visible line and renames a generic chat from the first question.
 func (a *App) RememberTurn(chatID, role, speaker, text string) {
-	if a == nil || a.Sessions == nil || chatID == "" {
+	if a == nil || a.Sessions == nil || a.Chats == nil || chatID == "" {
 		return
 	}
 	name := ""
 	if sess, err := a.Sessions.Get(chatID); err == nil {
 		name = sess.Name()
 	}
-	updated, err := session.AppendTurn(a.ChatDir, chatID, name, session.TranscriptTurn{
+	updated, err := a.Chats.AppendTurn(context.Background(), chatID, name, session.TranscriptTurn{
 		Role: role, Speaker: speaker, Text: text,
 	})
 	if err != nil || updated == "" || updated == name {

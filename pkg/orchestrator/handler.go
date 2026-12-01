@@ -2,12 +2,15 @@ package orchestrator
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
+	"mobius/internal/redact"
 	"mobius/internal/runstore"
 	"mobius/pkg/agent"
 	"mobius/pkg/llm"
-	"strings"
 )
 
 // Handle routes user input through commands, mentions, or orchestrator decide.
@@ -17,11 +20,41 @@ func (w *Workspace) Handle(ctx context.Context, input string, mode DispatchMode)
 
 // HandleTracked handles a chat turn and persists any dispatched worker run.
 func (w *Workspace) HandleTracked(ctx context.Context, input string, mode DispatchMode, chatID, workspace string) (DispatchResult, error) {
-	return w.handle(ctx, input, mode, &runstore.Record{ChatID: chatID, Workspace: workspace, Request: input})
+	return w.HandleStored(ctx, input, mode, chatID, workspace, nil)
 }
 
-func (w *Workspace) handle(ctx context.Context, input string, mode DispatchMode, record *runstore.Record) (DispatchResult, error) {
+// HandleStored persists delegated runs in the supplied workspace store.
+func (w *Workspace) HandleStored(ctx context.Context, input string, mode DispatchMode, chatID, workspace string, store *runstore.Store) (DispatchResult, error) {
+	request := &trackedRequest{Record: runstore.Record{ChatID: chatID, Workspace: workspace, Request: input}, store: store}
+	if store != nil && chatID != "" {
+		id, err := store.StartOrchestration(ctx, chatID, workspace, input)
+		if err != nil {
+			return DispatchResult{}, err
+		}
+		request.OrchestrationID = id
+	}
+	return w.handle(ctx, input, mode, request)
+}
+
+type trackedRequest struct {
+	runstore.Record
+	store *runstore.Store
+}
+
+func (w *Workspace) handle(ctx context.Context, input string, mode DispatchMode, record *trackedRequest) (DispatchResult, error) {
 	res, err := w.route(ctx, input, mode, record)
+	if record != nil && record.OrchestrationID != "" {
+		var saveErr error
+		switch {
+		case err != nil && res.Kind != KindDelegate && ctx.Err() == nil:
+			saveErr = record.store.FinishRouting(ctx, record.OrchestrationID, "failed", "", err.Error())
+		case err == nil && res.Kind == KindCommand:
+			saveErr = record.store.FinishRouting(ctx, record.OrchestrationID, "replied", res.Reply, "")
+		}
+		if saveErr != nil {
+			err = errors.Join(err, fmt.Errorf("save orchestration outcome: %w", saveErr))
+		}
+	}
 	if err == nil {
 		w.rememberTurn(input, res.Reply)
 	}
@@ -43,7 +76,7 @@ func (w *Workspace) rememberTurn(user, assistant string) {
 	}
 }
 
-func (w *Workspace) route(ctx context.Context, input string, mode DispatchMode, record *runstore.Record) (DispatchResult, error) {
+func (w *Workspace) route(ctx context.Context, input string, mode DispatchMode, record *trackedRequest) (DispatchResult, error) {
 	pc := parseInput(input, w.manager)
 
 	switch pc.kind {
@@ -76,16 +109,28 @@ func (w *Workspace) route(ctx context.Context, input string, mode DispatchMode, 
 		if !ok {
 			return DispatchResult{}, fmt.Errorf("role %q is not on any team", pc.roleID)
 		}
+		if err := saveDecision(ctx, record, Decision{Action: "delegate", TeamID: teamID, RoleID: pc.roleID, Task: pc.task}); err != nil {
+			return DispatchResult{}, err
+		}
 		return w.dispatchTask(ctx, teamID, pc.roleID, pc.task, "", mode, record)
 	case cmdTeamLead:
 		team, ok := w.manager.Team(pc.teamID)
 		if !ok {
 			return DispatchResult{}, fmt.Errorf("unknown team %q", pc.teamID)
 		}
+		if err := saveDecision(ctx, record, Decision{Action: "delegate", TeamID: team.ID, RoleID: team.DefaultLead, Task: pc.task}); err != nil {
+			return DispatchResult{}, err
+		}
 		return w.dispatchTask(ctx, team.ID, team.DefaultLead, pc.task, "", mode, record)
-	case cmdDecide:
+	default:
+		if strings.TrimSpace(input) == "" {
+			return DispatchResult{}, fmt.Errorf("empty input")
+		}
 		dec, err := w.Decide(ctx, input)
 		if err != nil {
+			return DispatchResult{}, err
+		}
+		if err := saveDecision(ctx, record, dec); err != nil {
 			return DispatchResult{}, err
 		}
 		switch dec.Action {
@@ -100,26 +145,28 @@ func (w *Workspace) route(ctx context.Context, input string, mode DispatchMode, 
 		default:
 			return DispatchResult{}, fmt.Errorf("unsupported action %q", dec.Action)
 		}
-	default:
-		if pc.raw == "" {
-			return DispatchResult{}, fmt.Errorf("empty input")
-		}
-		dec, err := w.Decide(ctx, input)
-		if err != nil {
-			return DispatchResult{}, err
-		}
-		if dec.Action == "reply" {
-			return DispatchResult{Kind: KindReply, Reply: dec.Reply}, nil
-		}
-		reply := dec.Reply
-		if reply == "" {
-			reply = DelegateAck(dec.TeamID, dec.RoleID)
-		}
-		return w.dispatchTask(ctx, dec.TeamID, dec.RoleID, dec.Task, reply, mode, record)
 	}
 }
 
-func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack string, mode DispatchMode, record *runstore.Record) (DispatchResult, error) {
+func saveDecision(ctx context.Context, record *trackedRequest, decision Decision) error {
+	if record == nil || record.OrchestrationID == "" {
+		return nil
+	}
+	reply := redact.Redact(decision.Reply)
+	decision.Think, decision.Reply = "", ""
+	decision.Task = redact.Redact(decision.Task)
+	status := "decided"
+	if decision.Action == "reply" {
+		status = "replied"
+	}
+	raw, err := json.Marshal(decision)
+	if err != nil {
+		return err
+	}
+	return record.store.SaveDecision(ctx, record.OrchestrationID, string(raw), reply, status)
+}
+
+func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack string, mode DispatchMode, record *trackedRequest) (DispatchResult, error) {
 	if err := w.manager.ValidateTarget(teamID, roleID); err != nil {
 		return DispatchResult{}, err
 	}
@@ -134,6 +181,11 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 		if reply == "" {
 			reply = fmt.Sprintf("Queued task for %s.", worker.Name)
 		}
+		if record != nil && record.OrchestrationID != "" {
+			if err := record.store.FinishRouting(ctx, record.OrchestrationID, "queued", reply, ""); err != nil {
+				return DispatchResult{}, fmt.Errorf("save queued orchestration: %w", err)
+			}
+		}
 		return DispatchResult{
 			Kind:   KindDelegate,
 			Reply:  reply,
@@ -142,13 +194,18 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 		}, nil
 	}
 
+	conversation := worker.Session.Context
 	var tracked *runstore.Run
 	if record != nil {
 		record.TeamID, record.RoleID, record.Task = teamID, roleID, queued
 		record.Model = worker.Session.Agent.GetModel()
-		record.Messages = append(worker.Session.Context.Messages(), llm.Message{Role: llm.RoleUser, Content: queued})
+		record.Messages = append(conversation.Messages(), llm.Message{Role: llm.RoleUser, Content: queued})
+		start := runstore.Start
+		if record.store != nil {
+			start = record.store.Start
+		}
 		var err error
-		tracked, err = runstore.Start(ctx, *record)
+		tracked, err = start(ctx, record.Record)
 		if err != nil {
 			w.manager.Release(teamID, roleID)
 			return DispatchResult{}, err
@@ -160,7 +217,7 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 		if bindErr != nil {
 			if fallbackErr := tracked.FallBackToSharedWorkspace(ctx, "worker tools cannot be rebound: "+bindErr.Error()); fallbackErr != nil {
 				failure := errors.Join(bindErr, fallbackErr)
-				_ = finishTrackedRun(tracked, "", failure)
+				_ = finishTrackedRun(tracked, failure)
 				tracked.Close()
 				w.manager.Release(teamID, roleID)
 				return DispatchResult{}, failure
@@ -169,19 +226,26 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 			restoreWorkspace = restore
 		}
 	}
+	if tracked != nil {
+		conversation.SetMessages(tracked.Messages[:len(tracked.Messages)-1])
+	}
 	withRunID := func(reply string) string {
-		if tracked == nil {
-			return reply
+		if tracked != nil {
+			if reply == "" {
+				reply = "Run: " + tracked.ID
+			} else {
+				reply += "\nRun: " + tracked.ID
+			}
+			if tracked.Isolation == runstore.IsolationWorktree {
+				reply += " · isolated changes: mobius runs diff " + tracked.ID + " · merge: mobius runs merge " + tracked.ID
+			} else {
+				reply += " · shared workspace lock"
+			}
 		}
-		if reply == "" {
-			reply = "Run: " + tracked.ID
-		} else {
-			reply += "\nRun: " + tracked.ID
+		if record != nil && record.OrchestrationID != "" {
+			reply += "\nOrchestration: " + record.OrchestrationID
 		}
-		if tracked.Isolation == runstore.IsolationWorktree {
-			return reply + " · isolated changes: mobius diff " + tracked.ID + " · merge: mobius merge " + tracked.ID
-		}
-		return reply + " · shared workspace lock"
+		return reply
 	}
 
 	run := func() WorkerResult {
@@ -192,14 +256,33 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 			cancelRun()
 		}()
 
-		if tracked != nil {
-			defer tracked.Close()
-		}
-		if restoreWorkspace != nil {
-			defer restoreWorkspace()
-		}
 		var answer string
 		var err error
+		cleanup := func() {
+			if restoreWorkspace != nil {
+				restoreWorkspace()
+			}
+			if tracked != nil {
+				tracked.Close()
+			}
+		}
+		finished := false
+		defer func() {
+			if !finished {
+				cleanup()
+				w.manager.Release(teamID, roleID)
+			}
+		}()
+		finalize := func() {
+			if tracked != nil {
+				err = errors.Join(err, finishTrackedRun(tracked, err))
+				if err != nil {
+					err = fmt.Errorf("run %s: %w", tracked.ID, err)
+				}
+			}
+			cleanup()
+			finished = true
+		}
 		userMsg := queued
 		if tracked != nil && tracked.Isolation == runstore.IsolationWorktree {
 			userMsg += "\n\nMobius has assigned this run an isolated Git worktree at " + tracked.ExecutionWorkspace + ". Keep all file edits and shell commands inside that workspace; use relative paths and do not change directories to the original repository."
@@ -214,21 +297,16 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 			if tracked != nil {
 				observer = runObserver(tracked)
 			}
-			answer, err = worker.Session.Agent.RunObserved(runCtx, worker.Session.Context, instruction, observer)
+			answer, err = worker.Session.Agent.RunObserved(runCtx, conversation, instruction, observer)
 			if err != nil {
+				finalize()
 				w.manager.Release(teamID, roleID)
 				break
 			}
-			if w.manager.FinishWorkerRun(teamID, roleID, worker.Session.Agent) {
+			if w.manager.FinishWorkerRun(teamID, roleID, worker.Session.Agent, finalize) {
 				break
 			}
 			continuation = true
-		}
-		if tracked != nil {
-			err = errors.Join(err, finishTrackedRun(tracked, answer, err))
-			if err != nil {
-				err = fmt.Errorf("run %s: %w", tracked.ID, err)
-			}
 		}
 		if err == nil && strings.TrimSpace(answer) != "" {
 			w.recordRecent(teamID+"/"+roleID, answer)
@@ -250,6 +328,7 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 
 	done := make(chan WorkerResult, 1)
 	go func() {
+		defer close(done)
 		done <- run()
 	}()
 	reply := ack

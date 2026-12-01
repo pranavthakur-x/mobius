@@ -75,7 +75,7 @@ tidy:
 ## clean: Remove binary artifacts and coverage output
 clean:
 	@echo "==> Cleaning build artifacts..."
-	@rm -rf $(BUILD_DIR) $(BINARY_NAME) coverage.out coverage.html .mobius/artifacts/* .mobius/events/*
+	@rm -rf $(BUILD_DIR) $(BINARY_NAME) coverage.out coverage.html
 	@echo "==> Clean complete."
 
 ## help: Display this help message

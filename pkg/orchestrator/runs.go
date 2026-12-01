@@ -5,70 +5,39 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"mobius/internal/runstore"
 	"mobius/pkg/agent"
 	"mobius/pkg/agentctx"
+	"mobius/pkg/events"
 	"mobius/pkg/llm"
 )
 
 func runObserver(run *runstore.Run) agent.RunObserver {
 	base := run.Step
 	return agent.RunObserver{
-		BeforeTools: func(ctx context.Context, step int, calls []llm.ToolCall) error {
-			events := make([]runstore.Event, 0, len(calls))
-			for _, call := range calls {
-				events = append(events, runstore.Event{Step: base + step, Kind: "tool_started", Text: describeCall(call)})
+		Append: func(ctx context.Context, batch []events.Event) error {
+			for i := range batch {
+				batch[i].Step += base
+				batch[i].ThreadID = run.ThreadID
 			}
-			return run.Append(ctx, events)
+			return run.AppendAgentEvents(ctx, batch)
 		},
-		AfterStep: func(ctx context.Context, step int, messages []llm.Message, tools []agent.ToolObservation, verification string) error {
-			step += base
-			var events []runstore.Event
-			for _, tool := range tools {
-				kind := "tool_finished"
-				if tool.Error != "" {
-					kind = "tool_failed"
-				}
-				events = append(events, runstore.Event{Step: step, Kind: kind, Text: describeCall(tool.Call) + "\n" + tool.Output})
-				if tool.Error == "" && (tool.Call.Function.Name == "edit_file" || tool.Call.Function.Name == "write_file") {
-					if path := callPath(tool.Call); path != "" {
-						events = append(events, runstore.Event{Step: step, Kind: "file_changed", Text: path})
-					}
-				}
+		AfterStep: func(ctx context.Context, step int, messages []llm.Message, batch []events.Event) error {
+			for i := range batch {
+				batch[i].Step += base
+				batch[i].ThreadID = run.ThreadID
 			}
-			if verification != "" {
-				events = append(events, runstore.Event{Step: step, Kind: "verification", Text: verification})
-			}
-			return run.Checkpoint(ctx, step, messages, events)
+			return run.Checkpoint(ctx, base+step, messages, batch)
 		},
 	}
 }
 
-func callPath(call llm.ToolCall) string {
-	var args struct {
-		Path string `json:"path"`
-	}
-	if json.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
-		return ""
-	}
-	return args.Path
-}
-
-func describeCall(call llm.ToolCall) string {
-	description := fmt.Sprintf("%s (%s)", call.Function.Name, call.ID)
-	if path := callPath(call); path != "" {
-		return description + " " + path
-	}
-	return description
-}
-
-func finishTrackedRun(run *runstore.Run, answer string, runErr error) error {
+func finishTrackedRun(run *runstore.Run, runErr error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	status, detail := "completed", answer
+	status, detail := "completed", "Worker finished."
 	if runErr != nil {
 		status, detail = "failed", runErr.Error()
 		uncertain, err := run.Uncertain(ctx)
@@ -84,38 +53,86 @@ func finishTrackedRun(run *runstore.Run, answer string, runErr error) error {
 
 // ContinueRun restores the saved role and conversation and asks the model for a new step.
 func (w *Workspace) ContinueRun(ctx context.Context, workspace, id string) (string, error) {
-	path, err := filepath.Abs(workspace)
+	run, err := runstore.Resume(ctx, workspace, id)
 	if err != nil {
 		return "", err
 	}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
-	run, err := runstore.Resume(ctx, path, id)
+	return w.continueRun(ctx, run, false)
+}
+
+// ContinueStoredRun resumes a run through the CLI's shared database.
+func (w *Workspace) ContinueStoredRun(ctx context.Context, store *runstore.Store, id string, allowModelChange bool) (string, error) {
+	run, err := store.Resume(ctx, id)
 	if err != nil {
 		return "", err
 	}
-	defer run.Close()
-	if run.Workspace != path {
-		return "", fmt.Errorf("run belongs to workspace %q", run.Workspace)
+	return w.continueRun(ctx, run, allowModelChange)
+}
+
+// ContinueStoredOrchestration restores the coordinator decision and either
+// resumes its saved worker checkpoint or dispatches the saved decision.
+func (w *Workspace) ContinueStoredOrchestration(ctx context.Context, store *runstore.Store, record runstore.Orchestration) (string, error) {
+	if store == nil {
+		return "", fmt.Errorf("run store is required")
 	}
+	if record.WorkerRunID != "" {
+		if record.Status == "completed" {
+			return record.WorkerResult, nil
+		}
+		return w.ContinueStoredRun(ctx, store, record.WorkerRunID, false)
+	}
+	if record.Status == "replied" {
+		return record.Reply, nil
+	}
+	tracked := &trackedRequest{
+		Record: runstore.Record{ChatID: record.ChatID, OrchestrationID: record.ID, Workspace: record.Workspace, Request: record.UserInput},
+		store:  store,
+	}
+	if record.DecisionJSON == "" {
+		result, err := w.handle(ctx, record.UserInput, DispatchSync, tracked)
+		return result.Reply, err
+	}
+	var decision Decision
+	if err := json.Unmarshal([]byte(record.DecisionJSON), &decision); err != nil {
+		return "", fmt.Errorf("read saved orchestration decision: %w", err)
+	}
+	if decision.Action == "reply" {
+		if err := store.FinishRouting(ctx, record.ID, "replied", record.Reply, ""); err != nil {
+			return "", err
+		}
+		return record.Reply, nil
+	}
+	if decision.Action != "delegate" {
+		return "", fmt.Errorf("saved orchestration has unsupported action %q", decision.Action)
+	}
+	result, err := w.dispatchTask(ctx, decision.TeamID, decision.RoleID, decision.Task, record.Reply, DispatchSync, tracked)
+	return result.Reply, err
+}
+
+func (w *Workspace) continueRun(ctx context.Context, run *runstore.Run, allowModelChange bool) (string, error) {
+	claimed := false
+	defer func() {
+		run.Close()
+		if claimed {
+			w.manager.Release(run.TeamID, run.RoleID)
+		}
+	}()
 	worker, ok := w.manager.WorkerFor(run.TeamID, run.RoleID)
 	if !ok {
 		return "", fmt.Errorf("saved worker %s/%s is unavailable", run.TeamID, run.RoleID)
 	}
-	if worker.Session.Agent.GetModel() != run.Model {
+	if !allowModelChange && worker.Session.Agent.GetModel() != run.Model {
 		return "", fmt.Errorf("run requires model %q; the current model is %q", run.Model, worker.Session.Agent.GetModel())
 	}
 	if len(run.Messages) == 0 {
-		return "", fmt.Errorf("run %s has no saved conversation", id)
+		return "", fmt.Errorf("run %s has no saved conversation", run.ID)
 	}
 	if !w.manager.TryClaim(run.TeamID, run.RoleID) {
 		return "", fmt.Errorf("saved worker is busy")
 	}
-	defer w.manager.Release(run.TeamID, run.RoleID)
-	var restoreWorkspace func()
+	claimed = true
 	if run.Isolation == runstore.IsolationWorktree {
-		restoreWorkspace, err = worker.Session.Agent.BindWorkspace(run.ExecutionWorkspace)
+		restoreWorkspace, err := worker.Session.Agent.BindWorkspace(run.ExecutionWorkspace)
 		if err != nil {
 			return "", fmt.Errorf("restore run worktree tools: %w", err)
 		}
@@ -132,11 +149,11 @@ func (w *Workspace) ContinueRun(ctx context.Context, workspace, id string) (stri
 	if uncertain {
 		note += " One or more tools started after the last checkpoint and their outcomes are unknown. Inspect the current workspace before editing. Do not repeat an edit or command whose effect may already be present."
 	}
-	if err := run.Mark(ctx, "running", note); err != nil {
+	if err := run.MarkResumed(ctx, worker.Session.Agent.GetModel(), note); err != nil {
 		return "", err
 	}
 	conversation := agentctx.NewConversationContext("")
 	conversation.SetMessages(run.Messages)
 	answer, err := worker.Session.Agent.RunObserved(ctx, conversation, note, runObserver(run))
-	return answer, errors.Join(err, finishTrackedRun(run, answer, err))
+	return answer, errors.Join(err, finishTrackedRun(run, err))
 }

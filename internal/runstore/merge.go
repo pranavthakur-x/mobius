@@ -7,25 +7,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
 // Diff writes a run's tracked and untracked changes relative to its starting commit.
 func Diff(ctx context.Context, out io.Writer, workspace, id string) error {
-	record, db, err := loadReadOnly(ctx, workspace, id)
+	db, err := openReadOnly(workspace)
+	if os.IsNotExist(err) {
+		_, err := fmt.Fprintln(out, "No runs found.")
+		return err
+	}
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-	if err := validateRunWorkspace(ctx, record, workspace); err != nil {
+	record, err := readRecord(ctx, db, id)
+	if err != nil {
+		return err
+	}
+	if err := validateRunWorkspace(ctx, record); err != nil {
 		return err
 	}
 	if record.Merged {
 		return fmt.Errorf("run %s has already been merged", id)
+	}
+	if record.Status == "discarded" {
+		return fmt.Errorf("run %s was discarded", id)
 	}
 	if record.Isolation != IsolationWorktree {
 		return fmt.Errorf("run %s used the shared workspace; Git worktree diff is unavailable", id)
@@ -43,45 +52,17 @@ func Diff(ctx context.Context, out io.Writer, workspace, id string) error {
 // Merge applies a finished run's patch to the original worktree and stages it.
 // It does not create a commit. Git conflicts remain in the user's worktree for review.
 func Merge(ctx context.Context, workspace, id string) error {
-	path, err := canonicalWorkspace(workspace)
-	if err != nil {
-		return err
-	}
-	run, err := openRun(ctx, path, id)
+	run, err := prepareMergeRun(ctx, workspace, id)
 	if err != nil {
 		return err
 	}
 	defer run.Close()
-	run.Record, err = readRecord(ctx, run.db, id)
-	if err != nil {
-		return err
-	}
-	if err := validateRunWorkspace(ctx, run.Record, path); err != nil {
-		return err
-	}
-	if run.Merged {
-		return fmt.Errorf("run %s has already been merged", id)
-	}
-	if run.Status == "running" {
-		return fmt.Errorf("run %s is still running; finish or continue it before merging", id)
-	}
-	if run.Isolation != IsolationWorktree {
-		return fmt.Errorf("run %s used the shared workspace and has no isolated changes to merge", id)
-	}
-	lock, err := acquireWorkspaceLock(sharedLockRoot(run.Record))
-	if err != nil {
-		return fmt.Errorf("workspace is busy: %w", err)
-	}
-	run.workspaceLock = lock
 	if pending, err := getPendingMerge(run.GitRoot); err != nil {
 		return err
 	} else if pending != "" {
-		return fmt.Errorf("run %s has an unresolved merge conflict; resolve it and run mobius merge %s --continue", pending, pending)
+		return fmt.Errorf("run %s has an unresolved merge conflict; resolve it and run mobius runs merge %s --continue", pending, pending)
 	}
-	if _, err := gitOutput(ctx, run.GitRoot, "rev-parse", "--show-toplevel"); err != nil {
-		return fmt.Errorf("original Git workspace is unavailable: %w", err)
-	}
-	status, err := gitOutput(ctx, run.GitRoot, "status", "--porcelain=v1", "--untracked-files=all")
+	status, err := workspaceStatus(ctx, run.GitRoot)
 	if err != nil {
 		return err
 	}
@@ -89,30 +70,18 @@ func Merge(ctx context.Context, workspace, id string) error {
 		return fmt.Errorf("original Git workspace has changes; commit, stash, or remove them before merging run %s", id)
 	}
 
-	var patch bytes.Buffer
-	changed, err := writePatch(ctx, &patch, run.Record)
+	file, err := os.CreateTemp("", "mobius-merge-*.patch")
 	if err != nil {
 		return err
 	}
+	patchPath := file.Name()
+	defer os.Remove(patchPath)
+	limit := &patchWriter{out: file, remaining: 256 << 20}
+	changed, writeErr := writePatch(ctx, limit, run.Record)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
 	if changed {
-		file, err := os.CreateTemp("", "mobius-merge-*.patch")
-		if err != nil {
-			return err
-		}
-		patchPath := file.Name()
-		defer os.Remove(patchPath)
-		if err := file.Chmod(0o600); err != nil {
-			file.Close()
-			return err
-		}
-		if _, err := file.Write(patch.Bytes()); err != nil {
-			file.Close()
-			return err
-		}
-		if err := file.Close(); err != nil {
-			return err
-		}
-
 		cmd := exec.CommandContext(ctx, "git", "-C", run.GitRoot, "apply", "--3way", "--index", patchPath)
 		output, applyErr := cmd.CombinedOutput()
 		if applyErr != nil {
@@ -122,7 +91,7 @@ func Merge(ctx context.Context, workspace, id string) error {
 			}
 			kind := "merge_failed"
 			unresolved, _ := gitOutput(ctx, run.GitRoot, "ls-files", "-u")
-			statusAfter, _ := gitOutput(ctx, run.GitRoot, "status", "--porcelain=v1", "--untracked-files=all")
+			statusAfter, _ := workspaceStatus(ctx, run.GitRoot)
 			if unresolved != "" || statusAfter != "" {
 				kind = "merge_conflict"
 				if markerErr := setPendingMerge(run.GitRoot, id); markerErr != nil {
@@ -133,7 +102,7 @@ func Merge(ctx context.Context, workspace, id string) error {
 			if kind == "merge_failed" {
 				return fmt.Errorf("could not apply run %s; the original workspace was left unchanged:\n%s", id, detail)
 			}
-			return fmt.Errorf("Git could not apply run %s cleanly; review the original workspace for conflicts:\n%s", id, detail)
+			return fmt.Errorf("git could not apply run %s cleanly; review the original workspace for conflicts:\n%s", id, detail)
 		}
 	}
 	if err := run.markMerged(ctx, "Changes applied and staged in the original Git workspace."); err != nil {
@@ -148,54 +117,30 @@ func Merge(ctx context.Context, workspace, id string) error {
 // ContinueMerge records a user's staged conflict resolution after Merge reported
 // a conflict. It does not create a commit or alter staged files.
 func ContinueMerge(ctx context.Context, workspace, id string) error {
-	path, err := canonicalWorkspace(workspace)
-	if err != nil {
-		return err
-	}
-	run, err := openRun(ctx, path, id)
+	run, err := prepareMergeRun(ctx, workspace, id)
 	if err != nil {
 		return err
 	}
 	defer run.Close()
-	run.Record, err = readRecord(ctx, run.db, id)
-	if err != nil {
-		return err
-	}
-	if err := validateRunWorkspace(ctx, run.Record, path); err != nil {
-		return err
-	}
-	if run.Merged {
-		return fmt.Errorf("run %s has already been merged", id)
-	}
-	if run.Status == "running" {
-		return fmt.Errorf("run %s is still running", id)
-	}
-	if run.Isolation != IsolationWorktree {
-		return fmt.Errorf("run %s has no isolated changes to merge", id)
-	}
 	var conflict bool
-	if err := run.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM run_events WHERE run_id = ? AND kind = 'merge_conflict')`, id).Scan(&conflict); err != nil {
+	if err := run.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events WHERE run_id = ? AND type = 'merge_conflict')`, id).Scan(&conflict); err != nil {
 		return err
 	}
 	if !conflict {
 		return fmt.Errorf("run %s has no recorded merge conflict to continue", id)
 	}
-	lock, err := acquireWorkspaceLock(sharedLockRoot(run.Record))
-	if err != nil {
-		return fmt.Errorf("workspace is busy: %w", err)
-	}
-	run.workspaceLock = lock
+
 	if pending, err := getPendingMerge(run.GitRoot); err != nil {
 		return err
-	} else if pending != "" && pending != id {
-		return fmt.Errorf("pending merge conflict belongs to run %s", pending)
+	} else if pending != id {
+		return fmt.Errorf("run %s is not the pending merge", id)
 	}
 	if unresolved, err := gitOutput(ctx, run.GitRoot, "ls-files", "-u"); err != nil {
 		return err
 	} else if unresolved != "" {
 		return fmt.Errorf("unresolved Git conflicts remain; resolve and stage them before continuing")
 	}
-	status, err := gitOutput(ctx, run.GitRoot, "status", "--porcelain=v1", "--untracked-files=all")
+	status, err := workspaceStatus(ctx, run.GitRoot)
 	if err != nil {
 		return err
 	}
@@ -204,19 +149,12 @@ func ContinueMerge(ctx context.Context, workspace, id string) error {
 			return fmt.Errorf("untracked files remain; stage or remove them before continuing")
 		}
 	}
-	unstaged, err := hasGitDiff(ctx, run.GitRoot, false)
+	unstaged, err := hasUnstagedChanges(ctx, run.GitRoot)
 	if err != nil {
 		return err
 	}
 	if unstaged {
 		return fmt.Errorf("unstaged changes remain; stage the resolved files before continuing")
-	}
-	staged, err := hasGitDiff(ctx, run.GitRoot, true)
-	if err != nil {
-		return err
-	}
-	if !staged {
-		return fmt.Errorf("no staged conflict resolution found")
 	}
 	if err := run.markMerged(ctx, "User-resolved merge conflict staged in the original Git workspace."); err != nil {
 		return err
@@ -230,12 +168,51 @@ func ContinueMerge(ctx context.Context, workspace, id string) error {
 	return nil
 }
 
-func hasGitDiff(ctx context.Context, root string, cached bool) (bool, error) {
-	args := []string{"-C", root, "diff", "--quiet"}
-	if cached {
-		args = append(args, "--cached")
+func prepareMergeRun(ctx context.Context, workspace, id string) (*Run, error) {
+	path, err := CanonicalWorkspace(workspace)
+	if err != nil {
+		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "git", args...)
+	run, err := openRun(ctx, path, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := run.lockMergeTarget(ctx, id); err != nil {
+		run.Close()
+		return nil, err
+	}
+	return run, nil
+}
+
+func (r *Run) lockMergeTarget(ctx context.Context, id string) error {
+	record, err := readRecord(ctx, r.db, id)
+	if err != nil {
+		return err
+	}
+	r.Record = record
+	if r.Merged {
+		return fmt.Errorf("run %s has already been merged", id)
+	}
+	switch r.Status {
+	case "discarded", "running":
+		return fmt.Errorf("run %s is %s and cannot be merged", id, r.Status)
+	}
+	if r.Isolation != IsolationWorktree {
+		return fmt.Errorf("run %s used the shared workspace and has no isolated changes to merge", id)
+	}
+	if err := validateRunWorkspace(ctx, record); err != nil {
+		return err
+	}
+	lock, err := acquireWorkspaceLock(r.GitRoot)
+	if err != nil {
+		return fmt.Errorf("workspace is busy: %w", err)
+	}
+	r.workspaceLock = lock
+	return nil
+}
+
+func hasUnstagedChanges(ctx context.Context, root string) (bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "diff", "--quiet", "--")
 	err := cmd.Run()
 	if err == nil {
 		return false, nil
@@ -247,40 +224,7 @@ func hasGitDiff(ctx context.Context, root string, cached bool) (bool, error) {
 	return false, err
 }
 
-func loadReadOnly(ctx context.Context, workspace, id string) (Record, *sql.DB, error) {
-	path, err := canonicalWorkspace(workspace)
-	if err != nil {
-		return Record{}, nil, err
-	}
-	initialized, err := Open(ctx, path)
-	if err != nil {
-		return Record{}, nil, err
-	}
-	if err := initialized.Close(); err != nil {
-		return Record{}, nil, err
-	}
-	dbPath := filepath.Join(path, ".mobius", "runs.db")
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(dbPath), RawQuery: "mode=ro&_busy_timeout=5000"}
-	db, err := sql.Open("sqlite", dsn.String())
-	if err != nil {
-		return Record{}, nil, err
-	}
-	record, err := readRecord(ctx, db, id)
-	if err != nil {
-		_ = db.Close()
-		return Record{}, nil, err
-	}
-	return record, db, nil
-}
-
-func validateRunWorkspace(ctx context.Context, record Record, workspace string) error {
-	path, err := canonicalWorkspace(workspace)
-	if err != nil {
-		return err
-	}
-	if record.Workspace != path {
-		return fmt.Errorf("run belongs to workspace %q", record.Workspace)
-	}
+func validateRunWorkspace(ctx context.Context, record Record) error {
 	if record.Isolation != IsolationWorktree {
 		return nil
 	}
@@ -297,19 +241,13 @@ func writePatch(ctx context.Context, out io.Writer, record Record) (bool, error)
 	if _, err := os.Stat(record.WorktreeRoot); err != nil {
 		return false, fmt.Errorf("run worktree is unavailable: %w", err)
 	}
-	tracked := exec.CommandContext(ctx, "git", "-C", record.WorktreeRoot, "diff", "--binary", record.BaseCommit, "--")
-	var trackedOutput bytes.Buffer
-	tracked.Stdout = &trackedOutput
-	tracked.Stderr = &trackedOutput
-	if err := tracked.Run(); err != nil {
-		return false, fmt.Errorf("collect tracked changes: %w: %s", err, strings.TrimSpace(trackedOutput.String()))
-	}
-	wrote := trackedOutput.Len() > 0
-	if _, err := io.Copy(out, &trackedOutput); err != nil {
-		return false, err
+	writer := &patchWriter{out: out, remaining: -1}
+	tracked := exec.CommandContext(ctx, "git", "-C", record.WorktreeRoot, "diff", "--no-ext-diff", "--no-textconv", "--binary", record.BaseCommit, "--")
+	if err := streamDiff(tracked, writer, false); err != nil {
+		return false, fmt.Errorf("collect tracked changes: %w", err)
 	}
 
-	list := exec.CommandContext(ctx, "git", "-C", record.WorktreeRoot, "ls-files", "--others", "--exclude-standard", "-z")
+	list := exec.CommandContext(ctx, "git", "-C", record.WorktreeRoot, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude,glob)**/.mobius/**")
 	untracked, err := list.Output()
 	if err != nil {
 		return false, fmt.Errorf("list untracked changes: %w", err)
@@ -322,24 +260,58 @@ func writePatch(ctx context.Context, out io.Writer, record Record) (bool, error)
 		if strings.HasPrefix(rel, "-") {
 			rel = "./" + rel
 		}
-		cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--binary", "--", "/dev/null", rel)
+		cmd := exec.CommandContext(ctx, "git", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--binary", "--", os.DevNull, rel)
 		cmd.Dir = record.WorktreeRoot
-		var output bytes.Buffer
-		cmd.Stdout = &output
-		cmd.Stderr = &output
-		err := cmd.Run()
-		var exitErr *exec.ExitError
-		if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
-			return false, fmt.Errorf("collect untracked change %q: %w: %s", rel, err, strings.TrimSpace(output.String()))
-		}
-		if output.Len() > 0 {
-			wrote = true
-			if _, err := io.Copy(out, &output); err != nil {
-				return false, err
-			}
+		if err := streamDiff(cmd, writer, true); err != nil {
+			return false, fmt.Errorf("collect untracked change %q: %w", rel, err)
 		}
 	}
-	return wrote, nil
+	return writer.wrote, nil
+}
+
+type patchWriter struct {
+	out       io.Writer
+	remaining int64
+	wrote     bool
+}
+
+func (w *patchWriter) Write(p []byte) (int, error) {
+	if w.remaining >= 0 && int64(len(p)) > w.remaining {
+		return 0, fmt.Errorf("merge patch exceeds 256 MiB")
+	}
+	n, err := w.out.Write(p)
+	w.wrote = w.wrote || n > 0
+	if w.remaining >= 0 {
+		w.remaining -= int64(n)
+	}
+	return n, err
+}
+
+func streamDiff(cmd *exec.Cmd, out io.Writer, allowDifferences bool) error {
+	// Copy outside exec.Cmd so write failures take precedence over Git's exit code.
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, pipe)
+	if copyErr != nil {
+		_ = pipe.Close()
+		_ = cmd.Process.Kill()
+	}
+	waitErr := cmd.Wait()
+	if copyErr != nil {
+		return copyErr
+	}
+	var exitErr *exec.ExitError
+	if waitErr == nil || (allowDifferences && errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", waitErr, strings.TrimSpace(stderr.String()))
 }
 
 func (r *Run) markMerged(ctx context.Context, detail string) error {

@@ -45,7 +45,7 @@ func (b *TUIBackend) WorkDir() string {
 	if b == nil || b.app == nil {
 		return "."
 	}
-	return b.app.WorkDir
+	return b.app.CurrentWorkDir()
 }
 
 // SetWorkDir updates the working directory used by tools and sensors.

@@ -6,9 +6,9 @@ import (
 	"log"
 	"os"
 
+	"mobius/internal/runstore"
 	"mobius/pkg/agent"
 	"mobius/pkg/agentctx"
-	"mobius/pkg/events"
 	"mobius/pkg/llm"
 	"mobius/pkg/tools"
 )
@@ -36,14 +36,14 @@ func main() {
 	registry := tools.NewDefaultRegistry(".")
 
 	// 3. Initialize Event Store
-	eventStore, err := events.NewFileEventStore(".mobius/events", 256)
+	eventStore, err := runstore.New(ctx, ".")
 	if err != nil {
 		log.Fatalf("Failed to initialize event store: %v", err)
 	}
 	defer eventStore.Close()
 
 	// 4. Create Agent
-	ag, err := agent.NewAgent(provider, registry, model, 0.14, 0.28, eventStore)
+	ag, err := agent.NewAgentWithArtifacts(provider, registry, model, 0.14, 0.28, eventStore, eventStore.ArtifactDir())
 	if err != nil {
 		log.Fatalf("Failed to create agent: %v", err)
 	}

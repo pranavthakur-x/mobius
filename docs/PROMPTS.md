@@ -23,4 +23,4 @@ Prompts are split into non-overlapping layers so every token earns its slot and 
 2. **Macro XML + micro Markdown** — XML boundaries (`<grounding>`, `<workflow>`, `<tools>`, `<safety>`, `<role_instructions>`, `<user_message>`) strengthen adherence and prompt-injection isolation across model families.
 3. **Grounding & causal proof** — read before referencing/editing, never claim verification without running it, and require `path:line` + failure trigger in code reviews (OpenAI Codex `review_prompt.md` pattern).
 4. **Self-contained handoffs & anti-loop recovery** — orchestrator writes standalone briefs for isolated workers; workers change hypothesis on errors and stop/report after repeated failures (MAST multi-agent taxonomy).
-5. **Ratchet on observed failures** — add rules only for observed failure traces in `.mobius/events/<thread>.jsonl`, not speculative edge cases.
+5. **Ratchet on observed failures** — add rules only for observed failure traces from `mobius runs view <run-id>`, not speculative edge cases.

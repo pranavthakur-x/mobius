@@ -14,6 +14,8 @@ const (
 	EventUserMessage      EventType = "user_message"
 	EventAssistantMessage EventType = "assistant_message"
 	EventToolCall         EventType = "tool_call"
+	EventToolStarted      EventType = "tool_started"
+	EventFileChanged      EventType = "file_changed"
 	EventToolResult       EventType = "tool_result"
 	EventSummary          EventType = "summary"
 	EventSensorResult     EventType = "sensor_result"

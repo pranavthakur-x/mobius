@@ -6,7 +6,6 @@ import (
 	"mobius/internal/cli"
 	"mobius/internal/runstore"
 	"mobius/pkg/agent"
-	"mobius/pkg/events"
 	"mobius/pkg/llm"
 	"mobius/pkg/orchestrator"
 	"mobius/pkg/roles"
@@ -26,10 +25,13 @@ func printUsage() {
 
 Usage:
   mobius [flags] [directory] [instruction]
-  mobius [directory] view [run-id]
-  mobius [directory] diff <run-id>
-  mobius [directory] merge <run-id> [--continue]
-  mobius [directory] continue <run-id>
+  mobius [directory] runs view [run-id]
+  mobius [directory] runs diff <run-id>
+  mobius [directory] runs merge <run-id> [--continue]
+  mobius [directory] runs continue <run-id> [--model <model>]
+  mobius [directory] runs discard <run-id>
+  mobius [directory] orchestration view <orchestration-id>
+  mobius [directory] orchestration continue <orchestration-id>
 
 Examples:
   mobius                              # Launch interactive TUI in current directory
@@ -52,90 +54,91 @@ Environment Variables:
 func main() {
 	_ = godotenv.Load()
 
-	for _, arg := range os.Args[1:] {
-		if arg == "-v" || arg == "--version" {
-			fmt.Printf("mobius %s\n", Version)
-			return
-		}
-		if arg == "-h" || arg == "--help" {
-			printUsage()
-			return
-		}
-	}
-
-	workDir, args := workDirFromArgs(os.Args[1:])
-	if len(args) > 0 && args[0] == "view" {
-		if len(args) > 2 {
-			fmt.Fprintln(os.Stderr, "Usage: mobius [directory] view [run-id]")
-			os.Exit(1)
-		}
-		runID := ""
-		if len(args) == 2 {
-			runID = args[1]
-		}
-		if err := runstore.View(context.Background(), os.Stdout, workDir, runID); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(args) > 0 && args[0] == "diff" {
-		if len(args) != 2 {
-			fmt.Fprintln(os.Stderr, "Usage: mobius [directory] diff <run-id>")
-			os.Exit(1)
-		}
-		if err := runstore.Diff(context.Background(), os.Stdout, workDir, args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(args) > 0 && args[0] == "merge" {
-		if len(args) < 2 || len(args) > 3 || (len(args) == 3 && args[2] != "--continue") {
-			fmt.Fprintln(os.Stderr, "Usage: mobius [directory] merge <run-id> [--continue]")
-			os.Exit(1)
-		}
-		merge := runstore.Merge
-		if len(args) == 3 {
-			merge = runstore.ContinueMerge
-		}
-		if err := merge(context.Background(), workDir, args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-		fmt.Printf("Run %s changes applied and staged. Review them, then commit when ready.\n", args[1])
-		return
-	}
-	resuming := len(args) > 0 && args[0] == "continue"
-	if resuming && len(args) != 2 {
-		fmt.Fprintln(os.Stderr, "Usage: mobius [directory] continue <run-id>")
-		os.Exit(1)
-	}
-	runDB, err := runstore.Open(context.Background(), workDir)
-	if err != nil {
+	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-	defer runDB.Close()
+}
 
-	registry := tools.NewDefaultRegistry(workDir)
-
-	eventsDir := filepath.Join(workDir, ".mobius", "events")
-	eventStore, err := events.NewFileEventStore(eventsDir, 256)
-	if err != nil {
-		fallbackDir := filepath.Join(os.TempDir(), ".mobius", "events")
-		eventStore, err = events.NewFileEventStore(fallbackDir, 256)
-		if err != nil {
-			fmt.Printf("Error: Failed to init event store: %v\n", err)
-			os.Exit(1)
+func run(argv []string) error {
+	workDir, args := workDirFromArgs(argv)
+	if len(args) == 1 {
+		switch args[0] {
+		case "-v", "--version":
+			fmt.Printf("mobius %s\n", Version)
+			return nil
+		case "-h", "--help":
+			printUsage()
+			return nil
 		}
 	}
-	defer eventStore.Close()
+	var command runCommand
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	} else {
+		var err error
+		command, err = parseRunCommand(args)
+		if err != nil {
+			return err
+		}
+	}
+	ctx := context.Background()
+	switch command.name {
+	case "view":
+		return runstore.View(ctx, os.Stdout, workDir, command.id)
+	case "diff":
+		return runstore.Diff(ctx, os.Stdout, workDir, command.id)
+	case "merge":
+		merge := runstore.Merge
+		if command.option == "--continue" {
+			merge = runstore.ContinueMerge
+		}
+		if err := merge(ctx, workDir, command.id); err != nil {
+			return err
+		}
+		fmt.Printf("Run %s changes applied and staged. Review them, then commit when ready.\n", command.id)
+		return nil
+	case "discard":
+		return runstore.Discard(ctx, workDir, command.id)
+	case "orchestration-view":
+		return runstore.ViewOrchestration(ctx, os.Stdout, workDir, command.id)
+	}
+
+	store, err := runstore.New(ctx, workDir)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	executionDir := workDir
+	var saved runstore.Record
+	var orchestration *runstore.Orchestration
+	if command.name == "orchestration-continue" {
+		o, err := store.LookupOrchestration(ctx, command.id)
+		if err != nil {
+			return err
+		}
+		orchestration = &o
+		if o.WorkerRunID != "" {
+			saved, err = store.Lookup(ctx, o.WorkerRunID)
+			if err != nil {
+				return err
+			}
+			executionDir = saved.Workspace
+		} else {
+			executionDir = o.Workspace
+		}
+	} else if command.name == "continue" {
+		saved, err = store.Lookup(ctx, command.id)
+		if err != nil {
+			return err
+		}
+		executionDir = saved.Workspace
+	}
+	registry := tools.NewDefaultRegistry(executionDir)
 
 	cfg, err := llm.LoadConfigWithFallback("")
 	if err != nil {
-		fmt.Printf("Error: Failed to load config: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("load config: %w", err)
 	}
 
 	// Auto-select provider based on available environment variables if default has no key
@@ -143,8 +146,7 @@ func main() {
 
 	roleStore, err := roles.Open(context.Background(), "roles")
 	if err != nil {
-		fmt.Printf("Error: Failed to load roles: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("load roles: %w", err)
 	}
 
 	if err := llm.LoadExtraModels(cfg, ""); err != nil {
@@ -153,71 +155,71 @@ func main() {
 	if conns, active, err := llm.LoadSaved(""); err == nil {
 		cfg.ImportConnections(conns, active)
 	} else if !os.IsNotExist(err) {
-		fmt.Printf("Error: saved API connections: %v\n", err)
+		return fmt.Errorf("load saved API connections: %w", err)
 	}
 
-	provider, err := cfg.GetProviderForModel("")
+	modelName := cfg.ActiveModel
+	if command.name == "continue" || (command.name == "orchestration-continue" && saved.Model != "") {
+		modelName = saved.Model
+		if command.option != "" {
+			modelName = command.option
+		}
+	}
+	provider, err := cfg.GetProviderForModel(modelName)
 	if err != nil {
-		fmt.Printf("Error: %v\n\n", err)
-		fmt.Println("Please set an API key in your environment:")
-		fmt.Println("  export ANTHROPIC_API_KEY=\"sk-ant-...\"")
-		fmt.Println("  export OPENAI_API_KEY=\"sk-...\"")
-		fmt.Println("  export GEMINI_API_KEY=\"...\"")
-		fmt.Println("  export DEEPSEEK_API_KEY=\"...\"")
-		fmt.Println("  export OPENROUTER_API_KEY=\"sk-or-...\"")
-		os.Exit(1)
+		return fmt.Errorf("load provider for %q: %w", modelName, err)
 	}
-
-	pCost, cCost := cfg.GetPrices(cfg.ActiveModel)
+	pCost, cCost := cfg.GetPrices(modelName)
 	model := orchestrator.ModelSpec{
-		Name:            cfg.ActiveModel,
+		Name:            modelName,
 		Provider:        provider,
 		PromptPrice:     pCost,
 		CompletionPrice: cCost,
 	}
 
 	factory := func(reg *tools.Registry, m orchestrator.ModelSpec) (*agent.Agent, error) {
-		return agent.NewAgent(m.Provider, reg, m.Name, m.PromptPrice, m.CompletionPrice, eventStore)
+		return agent.NewAgentWithArtifacts(m.Provider, reg, m.Name, m.PromptPrice, m.CompletionPrice, store, store.ArtifactDir())
 	}
 
-	ctx := context.Background()
-	if resuming {
+	if command.name == "continue" || command.name == "orchestration-continue" {
 		resumeCtx, stop := signal.NotifyContext(ctx, os.Interrupt)
 		defer stop()
 		ws, err := orchestrator.NewWorkspace(resumeCtx, "resume", roleStore, registry, model, factory)
-		if err == nil {
-			_, err = ws.ContinueRun(resumeCtx, workDir, args[1])
-			ws.Close()
-		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			_ = eventStore.Close()
-			os.Exit(1)
+			return err
 		}
-		return
+		defer ws.Close()
+		if worker, ok := ws.Manager().WorkerFor(saved.TeamID, saved.RoleID); ok {
+			worker.Session.Agent.SetLineHook(func(string) {})
+		}
+		var answer string
+		if orchestration != nil {
+			answer, err = ws.ContinueStoredOrchestration(resumeCtx, store, *orchestration)
+		} else {
+			answer, err = ws.ContinueStoredRun(resumeCtx, store, command.id, command.option != "")
+		}
+		if err == nil && answer != "" {
+			fmt.Fprintln(os.Stdout, answer)
+		}
+		return err
 	}
-	app, err := cli.Boot(ctx, roleStore, registry, model, factory, eventStore, cfg, workDir)
+	app, err := cli.Boot(ctx, roleStore, registry, model, factory, store, cfg, workDir)
 	if err != nil {
-		fmt.Printf("Error: Failed to open chats: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("open chats: %w", err)
 	}
 	app.TrackRuns = true
+	defer app.Workspaces.Each(func(w *orchestrator.Workspace) { w.Close() })
 
 	if len(args) > 0 {
 		userInstruction := strings.Join(args, " ")
 		active, err := app.Sessions.GetActive()
 		if err != nil {
-			fmt.Printf("Error: %v\n", err)
-			os.Exit(1)
+			return err
 		}
-		if err := cli.RunGoal(app, active, userInstruction); err != nil {
-			os.Exit(1)
-		}
-		app.Workspaces.Each(func(w *orchestrator.Workspace) { w.Close() })
-		return
+		return cli.RunGoal(app, active, userInstruction)
 	}
-
 	cli.StartInteractive(app)
+	return nil
 }
 
 // workDirFromArgs uses the first argument when it is a directory.
@@ -236,4 +238,69 @@ func workDirFromArgs(args []string) (string, []string) {
 		return args[0], args[1:]
 	}
 	return abs, args[1:]
+}
+
+type runCommand struct{ name, id, option string }
+
+func parseRunCommand(args []string) (runCommand, error) {
+	if len(args) == 0 {
+		return runCommand{}, nil
+	}
+	if args[0] == "orchestration" {
+		if len(args) == 3 && runstore.IsOrchestrationID(args[2]) {
+			switch args[1] {
+			case "view":
+				return runCommand{name: "orchestration-view", id: args[2]}, nil
+			case "continue":
+				return runCommand{name: "orchestration-continue", id: args[2]}, nil
+			}
+		}
+		return runCommand{}, fmt.Errorf("invalid orchestration command; see mobius --help")
+	}
+	if args[0] == "runs" {
+		args = args[1:]
+		if len(args) == 0 {
+			return runCommand{name: "view"}, nil
+		}
+	} else if (args[0] != "view" || len(args) != 1) &&
+		(len(args) < 2 || !runstore.IsRunID(args[1])) {
+		return runCommand{}, nil
+	} else {
+		switch args[0] {
+		case "view", "diff", "merge", "continue", "discard":
+		default:
+			return runCommand{}, nil
+		}
+	}
+	cmd := runCommand{name: args[0]}
+	if cmd.name == "list" {
+		cmd.name = "view"
+	}
+	if cmd.name == "view" && len(args) == 1 {
+		return cmd, nil
+	}
+	if len(args) >= 2 && runstore.IsRunID(args[1]) {
+		cmd.id = args[1]
+		switch cmd.name {
+		case "view", "diff", "discard":
+			if len(args) == 2 {
+				return cmd, nil
+			}
+		case "merge":
+			if len(args) == 2 || (len(args) == 3 && args[2] == "--continue") {
+				if len(args) == 3 {
+					cmd.option = args[2]
+				}
+				return cmd, nil
+			}
+		case "continue":
+			if len(args) == 2 || (len(args) == 4 && args[2] == "--model" && args[3] != "") {
+				if len(args) == 4 {
+					cmd.option = args[3]
+				}
+				return cmd, nil
+			}
+		}
+	}
+	return runCommand{}, fmt.Errorf("invalid run command; see mobius --help")
 }

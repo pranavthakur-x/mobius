@@ -212,11 +212,14 @@ func (m *Manager) TryClaimOrPushNote(teamID, roleID string, ag *agent.Agent, not
 
 // FinishWorkerRun releases the worker claim unless the agent still has pending notes.
 // The claim check and release are atomic with respect to TryClaimOrPushNote.
-func (m *Manager) FinishWorkerRun(teamID, roleID string, ag *agent.Agent) bool {
+func (m *Manager) FinishWorkerRun(teamID, roleID string, ag *agent.Agent, finalize func()) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if ag != nil && ag.HasPendingNotes() {
 		return false
+	}
+	if finalize != nil {
+		finalize()
 	}
 	delete(m.claims, claimKey{teamID: teamID, roleID: roleID})
 	return true

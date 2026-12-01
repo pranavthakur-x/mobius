@@ -2,6 +2,8 @@ package sensors
 
 import (
 	"bufio"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -58,4 +60,13 @@ func NewRegistryFromGuide(workspaceDir string, guideContent string) *Registry {
 		_ = reg.Register(NewCommandSensor("lint", lintCmd, workspaceDir))
 	}
 	return reg
+}
+
+// LoadForDir loads verification commands from the workspace guide, if present.
+func LoadForDir(dir string) *Registry {
+	data, err := os.ReadFile(filepath.Join(dir, "AGENTS.md"))
+	if err != nil {
+		return NewRegistry()
+	}
+	return NewRegistryFromGuide(dir, string(data))
 }

@@ -16,7 +16,15 @@ name = "OpenRouter"
 type = "openai"
 base_url = "https://openrouter.ai/api/v1"
 env_key = "OPENROUTER_API_KEY"
-models = ["openrouter/free"]
+models = [
+  "openrouter/free",
+  "deepseek/deepseek-v4.1-flash",
+  "openai/gpt-4o-mini",
+  "openai/gpt-4o",
+  "anthropic/claude-3.5-sonnet",
+  "google/gemini-2.5-flash",
+  "deepseek/deepseek-chat",
+]
 
 [providers.deepseek]
 name = "DeepSeek"

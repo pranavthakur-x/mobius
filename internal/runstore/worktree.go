@@ -35,10 +35,10 @@ func prepareWorkspace(ctx context.Context, workspace, id string) (Record, *os.Fi
 	if pending, err := getPendingMerge(root); err != nil {
 		return record, nil, fmt.Errorf("check pending merge conflict: %w", err)
 	} else if pending != "" {
-		return record, nil, fmt.Errorf("run %s has an unresolved merge conflict; resolve it and run mobius merge %s --continue", pending, pending)
+		return record, nil, fmt.Errorf("run %s has an unresolved merge conflict; resolve it and run mobius runs merge %s --continue", pending, pending)
 	}
 
-	status, err := gitOutput(ctx, root, "status", "--porcelain=v1", "--untracked-files=all")
+	status, err := workspaceStatus(ctx, root)
 	if err != nil {
 		return sharedWorkspace(ctx, record, "could not inspect Git working tree")
 	}
@@ -49,24 +49,10 @@ func prepareWorkspace(ctx context.Context, workspace, id string) (Record, *os.Fi
 	if err != nil {
 		return sharedWorkspace(ctx, record, "repository has no committed starting point")
 	}
-	commonDir, err := gitOutput(ctx, root, "rev-parse", "--git-common-dir")
+	worktreeRoot, executionDir, err := resolveWorktreeLayout(ctx, root, workspace, id)
 	if err != nil {
-		return sharedWorkspace(ctx, record, "could not locate shared Git metadata")
+		return sharedWorkspace(ctx, record, "could not resolve Git worktree layout")
 	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(root, commonDir)
-	}
-	commonDir, err = filepath.Abs(commonDir)
-	if err != nil {
-		return sharedWorkspace(ctx, record, "could not resolve shared Git metadata")
-	}
-
-	rel, err := filepath.Rel(root, workspace)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return sharedWorkspace(ctx, record, "working directory is outside the Git root")
-	}
-
-	worktreeRoot := expectedWorktreeRoot(commonDir, root, id)
 	if err := os.MkdirAll(filepath.Dir(worktreeRoot), 0o700); err != nil {
 		return sharedWorkspace(ctx, record, "could not create worktree directory")
 	}
@@ -79,10 +65,14 @@ func prepareWorkspace(ctx context.Context, workspace, id string) (Record, *os.Fi
 		return sharedWorkspace(ctx, record, "Git could not create an isolated worktree")
 	}
 
+	if info, err := os.Stat(executionDir); err != nil || !info.IsDir() {
+		_, _ = gitOutput(ctx, root, "worktree", "remove", "--force", worktreeRoot)
+		return sharedWorkspace(ctx, record, "working directory is missing from the starting commit")
+	}
 	record.Isolation = IsolationWorktree
 	record.WorktreeRoot = worktreeRoot
 	record.BaseCommit = base
-	record.ExecutionWorkspace = filepath.Join(worktreeRoot, rel)
+	record.ExecutionWorkspace = executionDir
 	record.IsolationNote = "isolated Git worktree"
 	return record, nil, nil
 }
@@ -104,45 +94,68 @@ func validateWorktreePaths(ctx context.Context, record Record) error {
 	if err != nil || root != record.GitRoot {
 		return fmt.Errorf("saved Git root no longer matches %q", record.GitRoot)
 	}
-	commonDir, err := gitOutput(ctx, root, "rev-parse", "--git-common-dir")
+	expected, executionDir, err := resolveWorktreeLayout(ctx, root, record.Workspace, record.ID)
 	if err != nil {
 		return err
 	}
-	if !filepath.IsAbs(commonDir) {
-		commonDir = filepath.Join(root, commonDir)
-	}
-	commonDir, err = filepath.Abs(commonDir)
-	if err != nil {
-		return err
-	}
-	expected := expectedWorktreeRoot(commonDir, root, record.ID)
-	if filepath.Clean(record.WorktreeRoot) != filepath.Clean(expected) {
+	if filepath.Clean(record.WorktreeRoot) != expected {
 		return fmt.Errorf("saved worktree path is outside Mobius worktree storage")
 	}
-	rel, err := filepath.Rel(root, record.Workspace)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("saved workspace is outside the Git root")
-	}
-	expectedExecution := filepath.Clean(filepath.Join(expected, rel))
-	if filepath.Clean(record.ExecutionWorkspace) != expectedExecution {
+	if filepath.Clean(record.ExecutionWorkspace) != executionDir {
 		return fmt.Errorf("saved execution path does not match its worktree")
 	}
 	return nil
 }
 
-func sharedWorkspace(ctx context.Context, record Record, reason string) (Record, *os.File, error) {
-	lockRoot := record.GitRoot
-	if lockRoot == "" {
-		lockRoot = record.Workspace
-	}
-	lock, err := acquireWorkspaceLock(lockRoot)
+func resolveWorktreeLayout(ctx context.Context, gitRoot, workspace, id string) (string, string, error) {
+	commonDir, err := gitOutput(ctx, gitRoot, "rev-parse", "--git-common-dir")
 	if err != nil {
-		return record, nil, fmt.Errorf("shared workspace is already in use: %w", err)
+		return "", "", err
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(gitRoot, commonDir)
+	}
+	rel, err := filepath.Rel(gitRoot, workspace)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", "", fmt.Errorf("workspace is outside the Git root")
+	}
+	root := expectedWorktreeRoot(commonDir, gitRoot, id)
+	return root, filepath.Join(root, rel), nil
+}
+
+func sharedWorkspace(ctx context.Context, record Record, reason string) (Record, *os.File, error) {
+	lock, err := acquireSharedWorkspaceLock(ctx, record)
+	if err != nil {
+		return record, nil, err
 	}
 	record.Isolation = IsolationShared
 	record.ExecutionWorkspace = record.Workspace
 	record.IsolationNote = reason
 	return record, lock, nil
+}
+
+func acquireSharedWorkspaceLock(ctx context.Context, record Record) (*os.File, error) {
+	root := sharedLockRoot(record)
+	lock, err := acquireWorkspaceLock(root)
+	if err != nil {
+		return nil, fmt.Errorf("shared workspace is already in use: %w", err)
+	}
+	pending, err := getPendingMerge(root)
+	if err == nil && pending != "" {
+		err = fmt.Errorf("run %s has an unresolved merge conflict; resolve it and run mobius runs merge %s --continue", pending, pending)
+	}
+	if err == nil && record.GitRoot != "" {
+		var unresolved string
+		unresolved, err = gitOutput(ctx, record.GitRoot, "ls-files", "-u")
+		if err == nil && unresolved != "" {
+			err = fmt.Errorf("resolve unmerged Git files before starting a shared workspace run")
+		}
+	}
+	if err != nil {
+		_ = lock.Close()
+		return nil, err
+	}
+	return lock, nil
 }
 
 func acquireWorkspaceLock(root string) (*os.File, error) {
@@ -186,4 +199,34 @@ func sharedLockRoot(record Record) string {
 		return record.GitRoot
 	}
 	return record.Workspace
+}
+
+// Ignore Mobius runtime files while retaining tracked .mobius changes.
+func workspaceStatus(ctx context.Context, root string) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	output, err := cmd.Output()
+	status := string(output)
+	if err != nil {
+		return "", err
+	}
+
+	var lines []string
+	parts := strings.Split(status, "\x00")
+	for i := 0; i < len(parts); i++ {
+		entry := parts[i]
+		if len(entry) < 3 {
+			continue
+		}
+		if strings.HasPrefix(entry, "?? ") {
+			path := entry[3:]
+			if strings.Contains("/"+path+"/", "/.mobius/") {
+				continue
+			}
+		}
+		lines = append(lines, entry)
+		if strings.ContainsAny(entry[:2], "RC") {
+			i++ // The next NUL entry is the original path of a rename or copy.
+		}
+	}
+	return strings.Join(lines, "\n"), nil
 }

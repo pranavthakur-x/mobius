@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -83,10 +83,12 @@ func (g *GrepTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 		searchPath = "."
 	}
 
-	targetDir := searchPath
-	if !filepath.IsAbs(searchPath) && g.workingDir != "" {
-		targetDir = filepath.Join(g.workingDir, searchPath)
+	root, relative, err := openWorkspacePath(g.workingDir, searchPath)
+	if err != nil {
+		return "", err
 	}
+	defer root.Close()
+	targetDir := filepath.Join(root.Name(), relative)
 
 	if skipped, name := skippedSearchDir(targetDir); skipped {
 		return fmt.Sprintf("Search skipped: %q is a telemetry/cache directory (%s). Search project source paths instead.", searchPath, name), nil
@@ -104,7 +106,11 @@ func (g *GrepTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 	var results []string
 	maxResults := 50
 
-	err = filepath.WalkDir(targetDir, func(path string, d os.DirEntry, err error) error {
+	relative = filepath.ToSlash(filepath.Clean(relative))
+	if _, err := root.Stat(relative); err != nil {
+		return "", fmt.Errorf("open search path: %w", err)
+	}
+	err = fs.WalkDir(root.FS(), relative, func(path string, d fs.DirEntry, err error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -125,15 +131,18 @@ func (g *GrepTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 			return nil
 		}
 
-		file, err := os.Open(path)
+		if !d.Type().IsRegular() && d.Type() != fs.ModeSymlink {
+			return nil
+		}
+		file, err := root.Open(filepath.FromSlash(path))
 		if err != nil {
 			return nil
 		}
 		defer file.Close()
 
-		relPath, _ := filepath.Rel(g.workingDir, path)
-		if relPath == "" {
-			relPath = path
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
 		}
 
 		scanner := bufio.NewScanner(file)
@@ -141,7 +150,7 @@ func (g *GrepTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 		for scanner.Scan() {
 			line := scanner.Text()
 			if re.MatchString(line) {
-				results = append(results, fmt.Sprintf("%s:%d: %s", relPath, lineNum, strings.TrimSpace(line)))
+				results = append(results, fmt.Sprintf("%s:%d: %s", path, lineNum, strings.TrimSpace(line)))
 				if len(results) >= maxResults {
 					results = append(results, fmt.Sprintf("... [capped at %d matches]", maxResults))
 					return filepath.SkipAll
