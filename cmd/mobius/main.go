@@ -112,7 +112,8 @@ func run(argv []string) error {
 	executionDir := workDir
 	var saved runstore.Record
 	var orchestration *runstore.Orchestration
-	if command.name == "orchestration-continue" {
+	switch command.name {
+	case "orchestration-continue":
 		o, err := store.LookupOrchestration(ctx, command.id)
 		if err != nil {
 			return err
@@ -127,7 +128,7 @@ func run(argv []string) error {
 		} else {
 			executionDir = o.Workspace
 		}
-	} else if command.name == "continue" {
+	case "continue":
 		saved, err = store.Lookup(ctx, command.id)
 		if err != nil {
 			return err
