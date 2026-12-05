@@ -173,7 +173,11 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 	}
 
 	queued := w.manager.TaskUserContent(teamID, task)
-	if !w.manager.TryClaimOrPushNote(teamID, roleID, worker.Session.Agent, queued) {
+	claimed, err := w.manager.TryClaimOrPushNoteContext(ctx, teamID, roleID, worker.Session.Agent, queued)
+	if err != nil {
+		return DispatchResult{}, err
+	}
+	if !claimed {
 		reply := ack
 		if reply == "" {
 			reply = fmt.Sprintf("Queued task for %s.", worker.Name)

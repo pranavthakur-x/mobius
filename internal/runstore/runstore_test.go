@@ -256,3 +256,120 @@ func TestDiscardWorktreeKeepsHistory(t *testing.T) {
 		t.Fatalf("discarded run history %q, error %v", view.String(), err)
 	}
 }
+
+func TestPendingMergeRejectsSymlinkWithoutLeakingContents(t *testing.T) {
+	ctx := context.Background()
+	workspace := testgit.New(t)
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("SUPER_SECRET_TOKEN_XYZ\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mobiusDir := filepath.Join(workspace, ".mobius")
+	if err := os.MkdirAll(mobiusDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(mobiusDir, pendingMergeFile)); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, err := Start(ctx, Record{Workspace: workspace})
+	if err == nil {
+		t.Fatal("expected symlinked pending merge marker to fail")
+	}
+	if strings.Contains(err.Error(), "SUPER_SECRET_TOKEN_XYZ") {
+		t.Fatalf("pending merge error leaked symlink target content: %v", err)
+	}
+}
+
+func TestWorkspaceLockAndReadOnlyOpenRejectSymlinks(t *testing.T) {
+	workspace, outside := t.TempDir(), t.TempDir()
+	mobiusDir := filepath.Join(workspace, ".mobius")
+	if err := os.MkdirAll(mobiusDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "target.txt")
+	if err := os.WriteFile(outsideFile, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(mobiusDir, "workspace.lock")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if lock, err := acquireWorkspaceLock(workspace); err == nil {
+		_ = lock.Close()
+		t.Fatal("acquireWorkspaceLock followed a symlink")
+	}
+
+	if err := os.Symlink(outsideFile, filepath.Join(mobiusDir, databaseName)); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := openReadOnly(workspace); err == nil {
+		_ = db.Close()
+		t.Fatal("openReadOnly followed a symlink")
+	}
+}
+
+func TestDiffStripsANSIAndMergeRejectsSymlinks(t *testing.T) {
+	ctx := context.Background()
+	workspace := testgit.New(t)
+	outside := t.TempDir()
+	outsideSecret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, err := Start(ctx, Record{Workspace: workspace, Messages: []llm.Message{{Role: llm.RoleUser, Content: "task"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worktree := run.ExecutionWorkspace
+	if err := os.WriteFile(filepath.Join(worktree, "ansi.txt"), []byte("hello \x1b]52;c;cHdu\x07\x1b[31mworld\x1b[0m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, filepath.Join(worktree, "leak.txt")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := run.CloseAndMarkCompleted(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	var diff bytes.Buffer
+	if err := Diff(ctx, &diff, workspace, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(diff.String(), "\x1b") || strings.Contains(diff.String(), "\x07") {
+		t.Fatalf("diff retained raw terminal escapes:\n%q", diff.String())
+	}
+	if !strings.Contains(diff.String(), "hello world") {
+		t.Fatalf("diff lost sanitized content:\n%s", diff.String())
+	}
+
+	if err := Merge(ctx, workspace, run.ID); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("expected merge to reject symlink, got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(workspace, "leak.txt")); !os.IsNotExist(err) {
+		t.Fatalf("symlink was merged into main workspace: %v", err)
+	}
+}
+
+func TestSaveDecisionRedactsSecretsAtStorageBoundary(t *testing.T) {
+	ctx := context.Background()
+	store, err := New(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	orchID, err := store.StartOrchestration(ctx, "chat", store.workspace, "hello")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = store.SaveDecision(ctx, orchID, `{"action":"reply","task":"use sk-testsecret123456"}`, "reply sk-testsecret123456", "replied")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.LookupOrchestration(ctx, orchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got.DecisionJSON, "sk-testsecret") || strings.Contains(got.Reply, "sk-testsecret") {
+		t.Fatalf("SaveDecision persisted unredacted secret: %+v", got)
+	}
+}

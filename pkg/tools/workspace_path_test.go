@@ -73,3 +73,56 @@ func TestWriteFileAcceptsCanonicalPathForSymlinkedWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestFileToolsBlockProtectedGitAndMobiusDirs(t *testing.T) {
+	dir := t.TempDir()
+	for _, rel := range []string{".git/config", ".mobius/mobius.db"} {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("secret-marker"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registry := NewDefaultRegistry(dir)
+	targets := []string{
+		".git",
+		".git/config",
+		"sub/.git/hooks",
+		".mobius",
+		".mobius/mobius.db",
+		filepath.Join(dir, ".git", "config"),
+		filepath.Join(dir, ".mobius", "mobius.db"),
+	}
+	for _, name := range []string{"view_file", "list_dir", "grep_search", "edit_file", "write_file"} {
+		t.Run(name, func(t *testing.T) {
+			tool, err := registry.Get(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range targets {
+				args, err := json.Marshal(map[string]string{
+					"path": target, "pattern": "secret-marker", "content": "overwritten",
+					"target_content": "secret-marker", "replacement_content": "overwritten",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := tool.Execute(context.Background(), string(args))
+				if strings.Contains(result, "secret-marker") {
+					t.Fatalf("%s leaked protected path %q: %q", name, target, result)
+				}
+				if name == "grep_search" {
+					if err == nil && !strings.Contains(result, "Search skipped") {
+						t.Fatalf("%s did not reject or skip protected path %q: %q", name, target, result)
+					}
+					continue
+				}
+				if err == nil {
+					t.Fatalf("%s accepted protected path %q: %q", name, target, result)
+				}
+			}
+		})
+	}
+}

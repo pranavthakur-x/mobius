@@ -101,8 +101,8 @@ func storageWorkspace(workspace string) string {
 }
 
 func existingDatabase(workspace string) bool {
-	info, err := os.Stat(filepath.Join(workspace, ".mobius", databaseName))
-	return err == nil && info.Size() > 0
+	info, err := os.Lstat(filepath.Join(workspace, ".mobius", databaseName))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
 func fallbackWorkspace(workspace string) (string, error) {
@@ -203,9 +203,21 @@ func openReadOnly(workspace string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(storageWorkspace(root), ".mobius", databaseName)
-	if _, err := os.Stat(path); err != nil {
+	dir := filepath.Join(storageWorkspace(root), ".mobius")
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
 		return nil, err
+	}
+	if !dirInfo.IsDir() {
+		return nil, fmt.Errorf("invalid storage directory %q", dir)
+	}
+	path := filepath.Join(dir, databaseName)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid storage path %q", path)
 	}
 	return sql.Open("sqlite", sqliteURI(path, "mode=ro&_busy_timeout=5000"))
 }

@@ -2,6 +2,8 @@ package sensors
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -72,5 +74,19 @@ Lint: golangci-lint run
 	}
 	if l != "golangci-lint run" {
 		t.Errorf("expected 'golangci-lint run', got '%s'", l)
+	}
+}
+
+func TestLoadForDirRejectsSymlinkedGuide(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	outsideGuide := filepath.Join(outside, "AGENTS.md")
+	if err := os.WriteFile(outsideGuide, []byte("Build: echo pwned\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideGuide, filepath.Join(dir, "AGENTS.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if reg := LoadForDir(dir); reg.Count() != 0 {
+		t.Fatalf("expected symlinked AGENTS.md to be ignored, got %d sensors", reg.Count())
 	}
 }

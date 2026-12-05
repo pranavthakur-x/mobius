@@ -68,6 +68,7 @@ func TestMigrateLegacyRollbackAndRepeat(t *testing.T) {
 
 	const trace = `{"id":"evt_1","thread_id":"trace","type":"user_message","content":"inspect sk-testsecret123456"}` + "\n"
 	write("events/trace.jsonl", trace)
+	write("events/deleted.jsonl", `{"id":"evt_del","thread_id":"deleted","type":"user_message","content":"should stay deleted"}`+"\n")
 	for range 2 {
 		if err := MigrateLegacy(ctx, io.Discard, workspace); err != nil {
 			t.Fatal(err)
@@ -80,6 +81,9 @@ func TestMigrateLegacyRollbackAndRepeat(t *testing.T) {
 	events, err := store.GetEvents(ctx, "trace")
 	if err != nil || len(events) != 1 || events[0].Content != "inspect [REDACTED]" {
 		t.Fatalf("migrated events = %+v, err = %v", events, err)
+	}
+	if deletedEvents, err := store.GetEvents(ctx, "deleted"); err != nil || len(deletedEvents) != 0 {
+		t.Fatalf("deleted chat events were resurrected: %+v, err = %v", deletedEvents, err)
 	}
 	run, err := store.Lookup(ctx, "run_1_abcdef123456")
 	if err != nil || run.Status != "interrupted" || run.Step != 1 || len(run.Messages) != 1 {

@@ -197,6 +197,13 @@ func (m *Manager) TryClaim(teamID, roleID string) bool {
 // TryClaimOrPushNote tries to claim the worker under the manager lock, or enqueues
 // note on the agent when the slot is already busy (same critical section).
 func (m *Manager) TryClaimOrPushNote(teamID, roleID string, ag *agent.Agent, note string) bool {
+	claimed, _ := m.TryClaimOrPushNoteContext(context.Background(), teamID, roleID, ag, note)
+	return claimed
+}
+
+// TryClaimOrPushNoteContext behaves like TryClaimOrPushNote while honoring ctx
+// if the target worker slot is finalizing a previous run.
+func (m *Manager) TryClaimOrPushNoteContext(ctx context.Context, teamID, roleID string, ag *agent.Agent, note string) (bool, error) {
 	key := claimKey{teamID: teamID, roleID: roleID}
 	for {
 		m.mu.Lock()
@@ -205,16 +212,20 @@ func (m *Manager) TryClaimOrPushNote(teamID, roleID string, ag *agent.Agent, not
 		case !busy:
 			m.claims[key] = nil
 			m.mu.Unlock()
-			return true
+			return true, nil
 		case finalizing == nil:
 			if ag != nil {
 				ag.PushNote(note)
 			}
 			m.mu.Unlock()
-			return false
+			return false, nil
 		}
 		m.mu.Unlock()
-		<-finalizing
+		select {
+		case <-finalizing:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
 	}
 }
 
@@ -228,10 +239,10 @@ func (m *Manager) FinishWorkerRun(teamID, roleID string, ag *agent.Agent, finali
 	}
 	m.claims[claimKey{teamID: teamID, roleID: roleID}] = make(chan struct{})
 	m.mu.Unlock()
+	defer m.Release(teamID, roleID)
 	if finalize != nil {
 		finalize()
 	}
-	m.Release(teamID, roleID)
 	return true
 }
 

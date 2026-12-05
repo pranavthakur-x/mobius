@@ -160,12 +160,24 @@ func acquireSharedWorkspaceLock(ctx context.Context, record Record) (*os.File, e
 
 func acquireWorkspaceLock(root string) (*os.File, error) {
 	lockPath := filepath.Join(root, ".mobius", "workspace.lock")
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+	dir := filepath.Dir(lockPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err := restrictPermissions(dir, 0o700, true); err != nil {
+		return nil, err
+	}
+	file, err := openRunLock(lockPath, true)
 	if err != nil {
 		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = file.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("invalid workspace lock %q", lockPath)
 	}
 	if err := lockRun(file); err != nil {
 		_ = file.Close()

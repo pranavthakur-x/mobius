@@ -89,8 +89,15 @@ func migrateChats(ctx context.Context, tx *sql.Tx, dir string) (string, error) {
 		Order   []string
 		Deleted []string
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
-	if err == nil {
+	indexPath := filepath.Join(dir, "index.json")
+	if info, err := os.Lstat(indexPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("invalid legacy chat index %q", indexPath)
+		}
+		data, err := os.ReadFile(indexPath)
+		if err != nil {
+			return "", err
+		}
 		if err := json.Unmarshal(data, &index); err != nil {
 			return "", fmt.Errorf("read legacy chat index: %w", err)
 		}
@@ -196,6 +203,8 @@ func migrateEventFile(ctx context.Context, tx *sql.Tx, path string) error {
 	}
 	defer file.Close()
 	chats := make(map[string]*session.ChatRecord)
+	deletedThreads := make(map[string]bool)
+	seenEventIDs := make(map[string]map[string]struct{})
 	var order []string
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
@@ -214,16 +223,34 @@ func migrateEventFile(ctx context.Context, tx *sql.Tx, path string) error {
 		if event.ThreadID == "" {
 			event.ThreadID = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 		}
-		var exists bool
-		if event.ID != "" {
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM events
-				WHERE thread_id = ? AND json_extract(payload_json, '$.id') = ?)`, event.ThreadID, event.ID).Scan(&exists); err != nil {
+		deleted, checked := deletedThreads[event.ThreadID]
+		if !checked {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM chats WHERE id = ? AND deleted_at IS NOT NULL)`, event.ThreadID).Scan(&deleted); err != nil {
 				return err
 			}
+			deletedThreads[event.ThreadID] = deleted
+		}
+		if deleted {
+			continue
+		}
+		seen, loaded := seenEventIDs[event.ThreadID]
+		if !loaded {
+			seen, err = loadThreadEventIDs(ctx, tx, event.ThreadID)
+			if err != nil {
+				return err
+			}
+			seenEventIDs[event.ThreadID] = seen
+		}
+		exists := false
+		if event.ID != "" {
+			_, exists = seen[event.ID]
 		}
 		if !exists {
 			if err := insertEvent(ctx, tx, nil, event); err != nil {
 				return err
+			}
+			if event.ID != "" {
+				seen[event.ID] = struct{}{}
 			}
 		}
 		chat, ok := chats[event.ThreadID]
@@ -258,4 +285,23 @@ func migrateEventFile(ctx context.Context, tx *sql.Tx, path string) error {
 		}
 	}
 	return nil
+}
+
+func loadThreadEventIDs(ctx context.Context, tx *sql.Tx, threadID string) (map[string]struct{}, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT COALESCE(json_extract(payload_json, '$.id'), '') FROM events WHERE thread_id = ?`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != "" {
+			ids[id] = struct{}{}
+		}
+	}
+	return ids, rows.Err()
 }

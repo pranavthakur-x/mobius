@@ -13,10 +13,14 @@ import (
 )
 
 func migrateRuns(ctx context.Context, tx *sql.Tx, path string) error {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("invalid legacy runs database %q", path)
 	}
 	db, err := sql.Open("sqlite", sqliteURI(path, "mode=ro&_busy_timeout=5000"))
 	if err != nil {
@@ -122,7 +126,7 @@ func migrateRunEvents(ctx context.Context, tx *sql.Tx, db *sql.DB, imported map[
 			continue
 		}
 		if err := json.Unmarshal([]byte(payload), &event.Content); err != nil {
-			return fmt.Errorf("read legacy run %s event: %w", event.ThreadID, err)
+			event.Content = payload
 		}
 		event.Timestamp, err = time.Parse(time.DateTime, stamp)
 		if err != nil {

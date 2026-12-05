@@ -238,6 +238,80 @@ func TestTrackedWorkerResumesFromReopenedDatabase(t *testing.T) {
 	}
 }
 
+func TestFinishWorkerRunReleasesSlotOnFinalizePanic(t *testing.T) {
+	manager := newManager(nil, nil, ModelSpec{}, nil)
+	if !manager.TryClaim("team", "worker") {
+		t.Fatal("could not claim worker")
+	}
+	func() {
+		defer func() { _ = recover() }()
+		manager.FinishWorkerRun("team", "worker", nil, func() {
+			panic("simulated finalize crash")
+		})
+	}()
+	if !manager.TryClaim("team", "worker") {
+		t.Fatal("slot remained permanently locked after finalize panic")
+	}
+}
+
+func TestTryClaimOrPushNoteContextHonorsCancellation(t *testing.T) {
+	manager := newManager(nil, nil, ModelSpec{}, nil)
+	if !manager.TryClaim("team", "worker") {
+		t.Fatal("could not claim worker")
+	}
+	started, finish, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.FinishWorkerRun("team", "worker", nil, func() {
+			close(started)
+			<-finish
+		})
+	}()
+	t.Cleanup(func() {
+		close(finish)
+		<-done
+	})
+	<-started
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	claimed, err := manager.TryClaimOrPushNoteContext(ctx, "team", "worker", nil, "note")
+	if claimed || !errors.Is(err, context.Canceled) {
+		t.Fatalf("claimed = %v, err = %v, want false and context.Canceled", claimed, err)
+	}
+}
+
+func TestContinueStoredOrchestrationRejectsQueued(t *testing.T) {
+	chdirModuleRoot(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := runstore.New(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ws := worktreeTestWorkspace(t, dir, store, &worktreeProvider{})
+	defer ws.Close()
+
+	orchID, err := store.StartOrchestration(ctx, "chat-q", dir, "follow-up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveDecision(ctx, orchID, `{"action":"delegate","team_id":"engineering","role_id":"software_engineer","task":"follow-up"}`, "Queued.", "decided"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishRouting(ctx, orchID, "queued", "Queued.", ""); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.LookupOrchestration(ctx, orchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.ContinueStoredOrchestration(ctx, store, record); err == nil || !strings.Contains(err.Error(), "already queued") {
+		t.Fatalf("expected queued orchestration continue to fail, got %v", err)
+	}
+}
+
 func worktreeTestWorkspace(t *testing.T, workspace string, db *runstore.Store, provider *worktreeProvider) *Workspace {
 	t.Helper()
 	store, err := roles.Open(context.Background(), "roles")

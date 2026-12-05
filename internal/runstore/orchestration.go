@@ -3,6 +3,7 @@ package runstore
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"regexp"
 
@@ -50,6 +51,8 @@ func (s *Store) StartOrchestration(ctx context.Context, chatID, workspace, input
 
 // SaveDecision saves a redacted routing decision or completes a direct reply.
 func (s *Store) SaveDecision(ctx context.Context, id, decisionJSON, reply, status string) error {
+	decisionJSON = redactJSONStrings(decisionJSON)
+	reply = redact.Redact(reply)
 	result, err := s.db.ExecContext(ctx, `UPDATE orchestrations SET decision_json = ?, reply = ?,
 		status = ?, error = '', updated_at = CURRENT_TIMESTAMP
 		WHERE id = ? AND decision_json = '' AND worker_run_id IS NULL AND status <> 'replied'`,
@@ -62,6 +65,41 @@ func (s *Store) SaveDecision(ctx context.Context, id, decisionJSON, reply, statu
 		return fmt.Errorf("orchestration %s already has a decision or is unavailable", id)
 	}
 	return err
+}
+
+func redactJSONStrings(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	var value any
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
+		return redact.Redact(raw)
+	}
+	redacted := redactValue(value)
+	encoded, err := json.Marshal(redacted)
+	if err != nil {
+		return redact.Redact(raw)
+	}
+	return string(encoded)
+}
+
+func redactValue(v any) any {
+	switch x := v.(type) {
+	case string:
+		return redact.Redact(x)
+	case []any:
+		for i, elem := range x {
+			x[i] = redactValue(elem)
+		}
+		return x
+	case map[string]any:
+		for k, elem := range x {
+			x[k] = redactValue(elem)
+		}
+		return x
+	default:
+		return v
+	}
 }
 
 // FinishRouting records an outcome that occurred before a worker run was linked.

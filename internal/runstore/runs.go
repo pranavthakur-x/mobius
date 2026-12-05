@@ -395,7 +395,7 @@ func acquireRunFileLock(path string, create bool) (*os.File, error) {
 			return nil, err
 		}
 		held, heldErr := file.Stat()
-		current, err := os.Stat(path)
+		current, err := os.Lstat(path)
 		if heldErr == nil && err == nil && os.SameFile(held, current) {
 			return file, nil
 		}

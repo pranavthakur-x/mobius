@@ -300,9 +300,6 @@ func (a *App) DispatchUserInput(ctx context.Context, sess *session.Session, inpu
 	if sync {
 		mode = orchestrator.DispatchSync
 	}
-	if !a.TrackRuns {
-		return ws.Handle(ctx, input, mode)
-	}
 	a.workDirMu.RLock()
 	handedOff := false
 	defer func() {
@@ -310,7 +307,12 @@ func (a *App) DispatchUserInput(ctx context.Context, sess *session.Session, inpu
 			a.workDirMu.RUnlock()
 		}
 	}()
-	result, err := ws.HandleStored(ctx, input, mode, sess.ID, a.workDir, a.runStore)
+	var result orchestrator.DispatchResult
+	if a.TrackRuns {
+		result, err = ws.HandleStored(ctx, input, mode, sess.ID, a.workDir, a.runStore)
+	} else {
+		result, err = ws.Handle(ctx, input, mode)
+	}
 	if result.Done == nil {
 		return result, err
 	}

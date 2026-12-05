@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path/filepath"
@@ -85,6 +86,11 @@ func (g *GrepTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 
 	root, relative, err := openWorkspacePath(g.workingDir, searchPath)
 	if err != nil {
+		if errors.Is(err, errProtectedWorkspacePath) {
+			if skipped, name := skippedSearchDir(searchPath); skipped {
+				return fmt.Sprintf("Search skipped: %q is a telemetry/cache directory (%s). Search project source paths instead.", searchPath, name), nil
+			}
+		}
 		return "", err
 	}
 	defer root.Close()

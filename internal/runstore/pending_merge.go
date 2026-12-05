@@ -2,27 +2,72 @@ package runstore
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-const pendingMergeFile = "pending-merge-conflict"
+const (
+	pendingMergeFile     = "pending-merge-conflict"
+	maxPendingMergeBytes = 128
+)
 
 func getPendingMerge(root string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(root, ".mobius", pendingMergeFile))
+	dir := filepath.Join(root, ".mobius")
+	dirInfo, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(data)), nil
+	if !dirInfo.IsDir() {
+		return "", fmt.Errorf("invalid storage directory %q", dir)
+	}
+	rootFS, err := os.OpenRoot(dir)
+	if err != nil {
+		return "", err
+	}
+	defer rootFS.Close()
+	info, err := rootFS.Lstat(pendingMergeFile)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("invalid pending merge marker %q", filepath.Join(dir, pendingMergeFile))
+	}
+	file, err := rootFS.Open(pendingMergeFile)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxPendingMergeBytes))
+	if err != nil {
+		return "", err
+	}
+	pending := strings.TrimSpace(string(data))
+	if pending == "" {
+		return "", nil
+	}
+	if !IsRunID(pending) {
+		return "", fmt.Errorf("invalid pending merge marker %q", filepath.Join(dir, pendingMergeFile))
+	}
+	return pending, nil
 }
 
 func setPendingMerge(root, id string) error {
+	if !IsRunID(id) {
+		return fmt.Errorf("invalid run ID %q", id)
+	}
 	dir := filepath.Join(root, ".mobius")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := restrictPermissions(dir, 0o700, true); err != nil {
 		return err
 	}
 	path := filepath.Join(dir, pendingMergeFile)

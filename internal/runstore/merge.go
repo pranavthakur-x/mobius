@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -39,13 +40,54 @@ func Diff(ctx context.Context, out io.Writer, workspace, id string) error {
 	if record.Isolation != IsolationWorktree {
 		return fmt.Errorf("run %s used the shared workspace; Git worktree diff is unavailable", id)
 	}
-	wrote, err := writePatch(ctx, out, record)
+	sanitized := &printableWriter{out: out}
+	wrote, err := writePatch(ctx, sanitized, record)
+	if flushErr := sanitized.Flush(); err == nil {
+		err = flushErr
+	}
 	if err != nil {
 		return err
 	}
 	if !wrote {
 		_, err = io.WriteString(out, "No changes recorded in this worktree.\n")
 	}
+	return err
+}
+
+type printableWriter struct {
+	out io.Writer
+	buf bytes.Buffer
+}
+
+func (w *printableWriter) Write(p []byte) (int, error) {
+	total := len(p)
+	for len(p) > 0 {
+		idx := bytes.IndexByte(p, '\n')
+		if idx < 0 {
+			w.buf.Write(p)
+			if w.buf.Len() >= 1<<20 {
+				if err := w.Flush(); err != nil {
+					return 0, err
+				}
+			}
+			break
+		}
+		w.buf.Write(p[:idx+1])
+		if err := w.Flush(); err != nil {
+			return 0, err
+		}
+		p = p[idx+1:]
+	}
+	return total, nil
+}
+
+func (w *printableWriter) Flush() error {
+	if w.buf.Len() == 0 {
+		return nil
+	}
+	line := w.buf.String()
+	w.buf.Reset()
+	_, err := io.WriteString(w.out, printable(line))
 	return err
 }
 
@@ -69,8 +111,18 @@ func Merge(ctx context.Context, workspace, id string) error {
 	if status != "" {
 		return fmt.Errorf("original Git workspace has changes; commit, stash, or remove them before merging run %s", id)
 	}
+	if err := checkWorktreeSymlinks(ctx, run.Record); err != nil {
+		return err
+	}
 
-	file, err := os.CreateTemp("", "mobius-merge-*.patch")
+	patchDir := filepath.Join(run.GitRoot, ".mobius")
+	if err := os.MkdirAll(patchDir, 0o700); err != nil {
+		return err
+	}
+	if err := restrictPermissions(patchDir, 0o700, true); err != nil {
+		return err
+	}
+	file, err := os.CreateTemp(patchDir, "merge-*.patch")
 	if err != nil {
 		return err
 	}
@@ -312,6 +364,46 @@ func streamDiff(cmd *exec.Cmd, out io.Writer, allowDifferences bool) error {
 		return nil
 	}
 	return fmt.Errorf("%w: %s", waitErr, strings.TrimSpace(stderr.String()))
+}
+
+func checkWorktreeSymlinks(ctx context.Context, record Record) error {
+	rawCmd := exec.CommandContext(ctx, "git", "-C", record.WorktreeRoot, "diff", "--raw", "--no-ext-diff", "--no-textconv", "-z", record.BaseCommit, "--")
+	rawOut, err := rawCmd.Output()
+	if err != nil {
+		return fmt.Errorf("inspect tracked worktree modes: %w", err)
+	}
+	fields := bytes.Split(rawOut, []byte{0})
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := string(fields[i])
+		path := string(fields[i+1])
+		parts := strings.Fields(meta)
+		if len(parts) >= 2 && parts[1] == "120000" {
+			return fmt.Errorf("refusing to merge symlink %q from run worktree", path)
+		}
+		// Rename/copy entries include a second path after the source path.
+		if len(parts) >= 5 && (strings.HasPrefix(parts[4], "R") || strings.HasPrefix(parts[4], "C")) {
+			i++
+		}
+	}
+	list := exec.CommandContext(ctx, "git", "-C", record.WorktreeRoot, "ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude,glob)**/.mobius/**")
+	untracked, err := list.Output()
+	if err != nil {
+		return fmt.Errorf("inspect untracked worktree files: %w", err)
+	}
+	for _, rawPath := range bytes.Split(untracked, []byte{0}) {
+		if len(rawPath) == 0 {
+			continue
+		}
+		rel := string(rawPath)
+		info, err := os.Lstat(filepath.Join(record.WorktreeRoot, filepath.FromSlash(rel)))
+		if err != nil {
+			return fmt.Errorf("inspect untracked file %q: %w", rel, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to merge symlink %q from run worktree", rel)
+		}
+	}
+	return nil
 }
 
 func (r *Run) markMerged(ctx context.Context, detail string) error {

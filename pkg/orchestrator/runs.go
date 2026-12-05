@@ -84,6 +84,9 @@ func (w *Workspace) ContinueStoredOrchestration(ctx context.Context, store *runs
 	if record.Status == "replied" {
 		return record.Reply, nil
 	}
+	if record.Status == "queued" {
+		return "", fmt.Errorf("orchestration %s was already queued onto an active worker run and cannot be re-dispatched", record.ID)
+	}
 	tracked := &trackedRequest{
 		Record: runstore.Record{ChatID: record.ChatID, OrchestrationID: record.ID, Workspace: record.Workspace, Request: record.UserInput},
 		store:  store,

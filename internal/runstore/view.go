@@ -36,7 +36,7 @@ func View(ctx context.Context, out io.Writer, workspace, id string) error {
 		printable(record.Workspace), printable(record.ExecutionWorkspace), printable(record.Isolation),
 		printable(record.IsolationNote), printable(record.Request), printable(record.Task), record.Step)
 	if record.BaseCommit != "" {
-		fmt.Fprintf(out, "Base commit: %s\n", record.BaseCommit)
+		fmt.Fprintf(out, "Base commit: %s\n", printable(record.BaseCommit))
 	}
 	return viewEvents(ctx, out, db, record)
 }
