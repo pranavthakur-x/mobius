@@ -115,3 +115,10 @@ type CatalogTeam struct {
 type CatalogSnapshot struct {
 	Teams []CatalogTeam `json:"teams"`
 }
+
+// RunningWorker is one claimed role included in Decide's <running_workers> block.
+type RunningWorker struct {
+	TeamID string `json:"team_id"`
+	RoleID string `json:"role_id"`
+	Name   string `json:"name"`
+}

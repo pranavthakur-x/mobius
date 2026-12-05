@@ -179,8 +179,8 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 	}
 	if !claimed {
 		reply := ack
-		if reply == "" {
-			reply = fmt.Sprintf("Queued task for %s.", worker.Name)
+		if reply == "" || reply == DelegateAck(teamID, roleID) {
+			reply = fmt.Sprintf("Queued follow-up for %s.", worker.Name)
 		}
 		if record != nil && record.OrchestrationID != "" {
 			if err := record.store.FinishRouting(ctx, record.OrchestrationID, "queued", reply, ""); err != nil {

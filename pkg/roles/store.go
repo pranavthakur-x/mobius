@@ -39,6 +39,13 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	return &Store{dir: "", catalog: catalog}, nil
 }
 
+// Dir returns the filesystem directory backing this store (empty if built-in).
+func (s *Store) Dir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dir
+}
+
 // Reload reads the roles directory again.
 // On failure the previous catalog stays in place.
 func (s *Store) Reload(ctx context.Context) error {
