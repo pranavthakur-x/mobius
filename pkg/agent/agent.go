@@ -52,6 +52,11 @@ type Agent struct {
 // NewAgent constructs an Agent configured from agent.toml with the provided LLM
 // provider, tool registry, model name, token pricing, and optional event store.
 func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pricePrompt float64, priceComp float64, eventStore events.EventStore) (*Agent, error) {
+	return NewAgentWithArtifacts(provider, registry, model, pricePrompt, priceComp, eventStore, "")
+}
+
+// NewAgentWithArtifacts places large outputs in the supplied artifact directory.
+func NewAgentWithArtifacts(provider llm.Provider, registry *tools.Registry, model string, pricePrompt, priceComp float64, eventStore events.EventStore, artifactDir string) (*Agent, error) {
 
 	// 1. Validate required core components
 	if provider == nil {
@@ -83,23 +88,13 @@ func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pri
 		return nil, fmt.Errorf("timeout_seconds must be greater than 0, got %d", agentCfg.TimeoutSeconds)
 	}
 
-	artStore, err := artifact.NewStore(".mobius/artifacts")
+	artStore, err := artifact.NewStore(artifactDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to init artifact store: %w", err)
 	}
 
 	// 3. Build tool definitions once
-	var toolDefs []llm.ToolDefinition
-	for _, t := range registry.List() {
-		toolDefs = append(toolDefs, llm.ToolDefinition{
-			Type: "function",
-			Function: llm.FunctionDef{
-				Name:        t.Name(),
-				Description: t.Description(),
-				Parameters:  t.Schema(),
-			},
-		})
-	}
+	toolDefs := toolDefinitions(registry)
 	// Pass the real prices instead of 0.15 and 0.60
 	budgetTracker := budget.NewTracker(agentCfg.MaxCost, pricePrompt, priceComp)
 
@@ -119,6 +114,51 @@ func NewAgent(provider llm.Provider, registry *tools.Registry, model string, pri
 		compactor:     agentctx.NewCompactor(agentctx.DefaultCompactorConfig(), provider, model),
 	}
 	return agent, nil
+}
+
+func toolDefinitions(registry *tools.Registry) []llm.ToolDefinition {
+	var definitions []llm.ToolDefinition
+	for _, tool := range registry.List() {
+		definitions = append(definitions, llm.ToolDefinition{
+			Type: "function",
+			Function: llm.FunctionDef{
+				Name:        tool.Name(),
+				Description: tool.Description(),
+				Parameters:  tool.Schema(),
+			},
+		})
+	}
+	return definitions
+}
+
+// BindWorkspace gives this agent independent tool instances rooted at dir and
+// rebuilds its workspace verification sensors. The returned function restores
+// its previous runtime bindings after the worker finishes.
+func (a *Agent) BindWorkspace(dir string) (func(), error) {
+	if a == nil {
+		return nil, fmt.Errorf("agent is required")
+	}
+	a.mu.RLock()
+	currentRegistry := a.registry
+	a.mu.RUnlock()
+	registry, err := currentRegistry.CloneForWorkDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	sensorRegistry := sensors.LoadForDir(dir)
+	a.mu.Lock()
+	oldRegistry, oldSensors := a.registry, a.sensorRegistry
+	a.registry = registry
+	a.toolDefs = toolDefinitions(registry)
+	a.sensorRegistry = sensorRegistry
+	a.mu.Unlock()
+	return func() {
+		a.mu.Lock()
+		a.registry = oldRegistry
+		a.toolDefs = toolDefinitions(oldRegistry)
+		a.sensorRegistry = oldSensors
+		a.mu.Unlock()
+	}, nil
 }
 
 func (a *Agent) emitLine(format string, args ...any) {

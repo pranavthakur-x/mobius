@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -76,12 +75,14 @@ func (e *EditTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 		return "", fmt.Errorf("file path cannot be empty")
 	}
 
-	targetPath := path
-	if !filepath.IsAbs(path) && e.workingDir != "" {
-		targetPath = filepath.Join(e.workingDir, path)
+	root, relative, err := openWorkspacePath(e.workingDir, path)
+	if err != nil {
+		return "", err
 	}
+	defer root.Close()
+	targetPath := filepath.Join(root.Name(), relative)
 
-	contentBytes, err := os.ReadFile(targetPath)
+	contentBytes, err := root.ReadFile(relative)
 	if err != nil {
 		return "", fmt.Errorf("failed to read file '%s': %w", targetPath, err)
 	}
@@ -97,7 +98,7 @@ func (e *EditTool) Execute(ctx context.Context, jsonArgs string) (string, error)
 	}
 
 	newContent := strings.Replace(content, args.TargetContent, args.ReplacementContent, 1)
-	if err := os.WriteFile(targetPath, []byte(newContent), 0644); err != nil {
+	if err := root.WriteFile(relative, []byte(newContent), 0644); err != nil {
 		return "", fmt.Errorf("failed to save changes to '%s': %w", targetPath, err)
 	}
 

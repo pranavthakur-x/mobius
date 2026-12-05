@@ -19,7 +19,7 @@
 
 **Mobius** is a terminal-first, multi-agent harness for working on codebases. A chat begins with an **orchestrator**. It answers straightforward requests itself or delegates a scoped task to a role such as Software Engineer, Code Review, or Product Manager.
 
-Each worker has its own conversation and only the tools named in its role definition. They can work in the same directory without receiving one another's transcripts. Mobius also provides configurable execution limits, saved chats, automatic context compaction, token-cost tracking, and structured event logs.
+Each worker has its own conversation and only the tools named in its role definition. Tracked runs use separate Git worktrees when the starting repository is clean; this keeps concurrent worker edits isolated. Mobius also provides configurable execution limits, saved chats, automatic context compaction, token-cost tracking, and structured event logs.
 
 Use the fullscreen TUI in a terminal, or set `MOBIUS_PLAIN=1` for the plain REPL.
 
@@ -71,14 +71,14 @@ Use the fullscreen TUI in a terminal, or set `MOBIUS_PLAIN=1` for the plain REPL
                 │                                       │
                 ▼                                       ▼
       ┌───────────────────────┐               ┌────────────────────────┐
-      │ Selected LLM provider │               │ Shared work directory  │
-      │ and model             │               │ Role-scoped file/tools │
+      │ Selected LLM provider │               │ Per-run Git worktree   │
+      │ and model             │               │ Locked fallback       │
       └───────────────────────┘               └────────────────────────┘
 
-  Persistent state:  .mobius/chats/  ·  .mobius/events/  ·  roles/  ·  config/
+  Persistent state:  .mobius/mobius.db  ·  .mobius/artifacts/  ·  roles/  ·  config/
 ```
 
-The shared work directory is the only common worker surface: role conversations remain isolated. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) for the routing and isolation model.
+Tracked workers use their own worktree when possible; non-tracked and fallback runs use the configured shared directory. Role conversations remain isolated. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/MULTI_AGENT.md](docs/MULTI_AGENT.md) for the routing model.
 
 ---
 
@@ -105,8 +105,8 @@ The shared work directory is the only common worker surface: role conversations 
 
 ### Chat persistence (`pkg/session`)
 
-- Transcripts under `.mobius/chats/` with an index for switch / delete.
-- Legacy `.mobius/events/*.jsonl` can be imported on boot; deleted chat IDs are not re-imported.
+- Chat lists, active selection, and transcripts live in the workspace database.
+- Run `mobius [directory] migrate` once to import older chat JSON files, JSONL events, and `runs.db` into `.mobius/mobius.db`. The original files stay in place.
 
 ### Autonomous ReAct runtime (`pkg/agent`)
 
@@ -124,7 +124,8 @@ The shared work directory is the only common worker surface: role conversations 
 
 ### Telemetry (`pkg/events`)
 
-- Append-only JSONL per thread under `.mobius/events/`.
+- Events are saved per thread in the workspace SQLite database. Large tool outputs stay in `.mobius/artifacts/`.
+- Go SDK users can open the same SQLite event store with `eventstore.Open(ctx, workspace)` from `mobius/pkg/eventstore`. See the [basic agent example](examples/basic_agent/main.go).
 
 ---
 
@@ -151,7 +152,7 @@ mobius/
 ├── pkg/                         # Public Go SDK
 │   ├── agent/                   # ReAct loop
 │   ├── agentctx/                # Context compaction
-│   ├── events/                  # JSONL EventStore
+│   ├── events/                  # Event types and storage interface
 │   ├── llm/                     # Providers, connections, keystore
 │   ├── orchestrator/            # Workspace, teams, routing
 │   ├── roles/                   # YAML loader & store
@@ -216,6 +217,32 @@ If the first argument is a directory, Mobius uses it as the working directory fo
 ```
 
 Runs a single goal on the active chat and exits.
+
+### Inspect and resume runs
+
+Delegated tasks show a run ID. Run these commands from the directory where you launched Mobius, or supply that directory before `runs`:
+
+```bash
+mobius runs view
+mobius runs view <run-id>
+mobius runs diff <run-id>
+mobius runs merge <run-id>
+mobius runs merge <run-id> --continue
+mobius runs continue <run-id>
+mobius runs discard <run-id>
+mobius orchestration view <orchestration-id>
+mobius orchestration continue <orchestration-id>
+```
+
+Chats, orchestration decisions, worker checkpoints, and events share `.mobius/mobius.db`. Delegation replies include both a worker run ID and an orchestration ID. `orchestration view` shows the saved request, routing decision, linked worker run, and outcome. `orchestration continue` resumes that worker or repeats the saved routing decision if a worker run had not started yet. Changing the tool directory inside a chat keeps the database in the launch workspace and saves the new tool directory with each run.
+
+A tracked run in a clean Git repository gets its own worktree. In a dirty repository, a non-Git directory, or a run with a tool that cannot be rebound, Mobius locks the shared workspace. Built-in file tools stay within their assigned folder. Shell commands run with that folder as their starting directory and still have the permissions of the Mobius process.
+
+Use `runs diff` to review the worktree changes. `runs merge` applies and stages them in a clean original repository without creating a commit. After a conflict, resolve and stage the files, then use `runs merge <run-id> --continue`. `runs discard` deletes an inactive run's worktree and leaves its history available.
+
+Resume uses the run's saved model and workspace. Use `--model <model>` to choose another configured model. If the previous process stopped during a tool call, inspect the timeline for an unconfirmed outcome.
+
+See [Implementation notes](docs/IMPLEMENTATION_NOTES.md) for the database and migration details.
 
 ### Plain REPL
 

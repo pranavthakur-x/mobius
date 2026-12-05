@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"mobius/internal/redact"
+	"mobius/internal/runstore"
 	"mobius/pkg/roles"
 	"mobius/pkg/session"
 	"mobius/pkg/tools"
@@ -143,17 +144,21 @@ func (w *Workspace) Close() {
 }
 
 func (w *Workspace) recordRecent(role, content string) {
+	w.historyMu.Lock()
+	defer w.historyMu.Unlock()
+
+	w.appendRecent(role, content)
+}
+
+// appendRecent requires historyMu.
+func (w *Workspace) appendRecent(role, content string) {
 	cleaned := strings.TrimSpace(redact.Redact(content))
 	if cleaned == "" {
 		return
 	}
-	cleaned = clipRunes(cleaned, maxRecentRunes)
-
-	w.historyMu.Lock()
-	defer w.historyMu.Unlock()
 	w.recent = append(w.recent, recentTurn{
 		Role:    role,
-		Content: cleaned,
+		Content: clipRunes(cleaned, maxRecentRunes),
 	})
 	if len(w.recent) > maxRecentTurns {
 		w.recent = append([]recentTurn(nil), w.recent[len(w.recent)-maxRecentTurns:]...)
@@ -169,6 +174,21 @@ func (w *Workspace) recentSnapshot() []recentTurn {
 	out := make([]recentTurn, len(w.recent))
 	copy(out, w.recent)
 	return out
+}
+
+// RestoreMemory reloads durable routing outcomes after a process restart.
+func (w *Workspace) RestoreMemory(ctx context.Context, store *runstore.Store, chatID string) error {
+	turns, err := store.OrchestratorMemory(ctx, chatID)
+	if err != nil {
+		return fmt.Errorf("load orchestration history: %w", err)
+	}
+	w.historyMu.Lock()
+	defer w.historyMu.Unlock()
+	w.recent = w.recent[:0]
+	for _, turn := range turns {
+		w.appendRecent(turn.Role, turn.Content)
+	}
+	return nil
 }
 
 func clipRunes(s string, max int) string {

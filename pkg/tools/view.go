@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -79,12 +78,14 @@ func (v *ViewFileTool) Execute(ctx context.Context, jsonArgs string) (string, er
 		return "", fmt.Errorf("file path cannot be empty")
 	}
 
-	targetPath := path
-	if !filepath.IsAbs(path) && v.WorkingDir != "" {
-		targetPath = filepath.Join(v.WorkingDir, path)
+	root, relative, err := openWorkspacePath(v.WorkingDir, path)
+	if err != nil {
+		return "", err
 	}
+	defer root.Close()
+	targetPath := filepath.Join(root.Name(), relative)
 
-	file, err := os.Open(targetPath)
+	file, err := root.Open(relative)
 	if err != nil {
 		return "", fmt.Errorf("failed to open file '%s': %w", targetPath, err)
 	}

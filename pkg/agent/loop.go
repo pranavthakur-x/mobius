@@ -13,6 +13,18 @@ import (
 // Run executes the multi-step ReAct loop for userInstruction against c,
 // enforcing step, cost, and timeout limits and returning the final assistant reply.
 func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userInstruction string) (string, error) {
+	return a.RunObserved(ctx, c, userInstruction, RunObserver{})
+}
+
+// RunObserver records tool starts and completed steps synchronously. An error
+// from either callback stops the run before it can execute more tools.
+type RunObserver struct {
+	Append    func(context.Context, []events.Event) error
+	AfterStep func(context.Context, int, []llm.Message, []events.Event) error
+}
+
+// RunObserved runs the agent loop with optional persistence callbacks.
+func (a *Agent) RunObserved(ctx context.Context, c *agentctx.ConversationContext, userInstruction string, observer RunObserver) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 
@@ -23,12 +35,13 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 		}
 	} else {
 		c.AddUserMessage(userInstruction)
-		if a.events != nil {
-			_ = a.events.Append(ctx, events.Event{
-				ThreadID: a.threadID,
-				Type:     events.EventUserMessage,
-				Content:  userInstruction,
-			})
+		event := events.Event{ThreadID: a.threadID, Type: events.EventUserMessage, Content: userInstruction}
+		if observer.Append != nil {
+			if err := observer.Append(ctx, []events.Event{event}); err != nil {
+				return "", fmt.Errorf("save user message: %w", err)
+			}
+		} else if a.events != nil {
+			_ = a.events.Append(ctx, event)
 		}
 		a.emitLine("[Goal] %s\n\n", userInstruction)
 	}
@@ -43,6 +56,27 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 
 		for _, note := range a.drainNotes() {
 			c.AddUserMessage(note)
+		}
+		var batch []events.Event
+		record := func(event events.Event) {
+			event.ThreadID, event.Step = a.threadID, step
+			if observer.AfterStep != nil {
+				batch = append(batch, event)
+			} else if a.events != nil {
+				_ = a.events.Append(ctx, event)
+			}
+		}
+		complete := func() error {
+			if observer.AfterStep == nil {
+				return nil
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := observer.AfterStep(ctx, step, c.Messages(), batch); err != nil {
+				return fmt.Errorf("save step %d: %w", step, err)
+			}
+			return nil
 		}
 
 		currentTokenCount := agentctx.EstimateConversationTokens(c.Messages())
@@ -59,12 +93,13 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 		sensorReg := a.sensorRegistry
 		tracker := a.tracker
 		streamHook := a.streamHook
+		toolDefs := a.toolDefs
 		a.mu.RUnlock()
 
 		req := &llm.ChatRequest{
 			Model:   model,
 			Message: c.Messages(),
-			Tools:   a.toolDefs,
+			Tools:   toolDefs,
 		}
 
 		var onStream llm.StreamCallback
@@ -91,6 +126,8 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 			a.emitLine("[Thought]\n%s\n\n", resp.Content)
 		}
 
+		record(events.Event{Type: events.EventAssistantMessage, Content: resp.Content, ToolCalls: resp.ToolCalls, Usage: &resp.Usage})
+
 		if len(resp.ToolCalls) == 0 {
 			// If verification checks are active and we had sensor failures, guard against premature completion
 			if sensorReg != nil && sensorReg.Count() > 0 && consecutiveSensorFailures > 0 {
@@ -108,6 +145,10 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 						sensorMsg := "[Verification Incomplete] You cannot conclude the task because verification checks are currently failing:\n\n" + formatSensorFailures(stillFailing)
 						a.emitLine("%s\n\n", sensorMsg)
 						c.AddUserMessage(sensorMsg)
+						record(events.Event{Type: events.EventSensorResult, Content: sensorMsg})
+						if err := complete(); err != nil {
+							return "", err
+						}
 						continue
 					}
 				}
@@ -117,22 +158,39 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 				for _, note := range notes {
 					c.AddUserMessage(note)
 				}
+				if err := complete(); err != nil {
+					return "", err
+				}
 				continue
 			}
-
-			if a.events != nil {
-				_ = a.events.Append(ctx, events.Event{
-					ThreadID: a.threadID,
-					Step:     step,
-					Type:     events.EventAssistantMessage,
-					Content:  resp.Content,
-					Usage:    &resp.Usage,
-				})
+			if err := complete(); err != nil {
+				return "", err
 			}
+
 			return resp.Content, nil
 		}
 
-		fileModified := a.runToolCalls(ctx, c, step, resp.ToolCalls)
+		calls := resp.ToolCalls
+		if limit := a.toolCallBudget(step); limit > 0 && len(calls) > limit {
+			calls = calls[:limit]
+		}
+		starts := make([]events.Event, 0, len(calls))
+		for _, call := range calls {
+			starts = append(starts, events.Event{
+				ThreadID: a.threadID, Step: step, Type: events.EventToolStarted,
+				ToolCallID: call.ID, ToolName: call.Function.Name, ToolArgs: call.Function.Arguments,
+			})
+		}
+		if observer.Append != nil {
+			if err := observer.Append(ctx, starts); err != nil {
+				return "", fmt.Errorf("save tool starts at step %d: %w", step, err)
+			}
+		} else {
+			for _, event := range starts {
+				record(event)
+			}
+		}
+		fileModified := a.runToolCalls(ctx, c, step, resp.ToolCalls, record)
 
 		// Self-healing sensor verification
 		if fileModified && sensorReg != nil && sensorReg.Count() > 0 {
@@ -155,27 +213,16 @@ func (a *Agent) Run(ctx context.Context, c *agentctx.ConversationContext, userIn
 				}
 
 				c.AddUserMessage(sensorMsg)
-
-				if a.events != nil {
-					_ = a.events.Append(ctx, events.Event{
-						ThreadID: a.threadID,
-						Step:     step,
-						Type:     events.EventSensorResult,
-						Content:  sensorMsg,
-					})
-				}
+				record(events.Event{Type: events.EventSensorResult, Content: sensorMsg})
 			} else {
 				consecutiveSensorFailures = 0
-				a.emitLine("[Sensor] All %d verification checks passed.\n\n", len(verdicts))
-				if a.events != nil {
-					_ = a.events.Append(ctx, events.Event{
-						ThreadID: a.threadID,
-						Step:     step,
-						Type:     events.EventSensorResult,
-						Content:  fmt.Sprintf("All %d verification checks passed.", len(verdicts)),
-					})
-				}
+				verification := fmt.Sprintf("All %d verification checks passed.", len(verdicts))
+				a.emitLine("[Sensor] %s\n\n", verification)
+				record(events.Event{Type: events.EventSensorResult, Content: verification})
 			}
+		}
+		if err := complete(); err != nil {
+			return "", err
 		}
 	}
 	return "", fmt.Errorf("agent reached maximum step budget (%d steps)", a.maxSteps)

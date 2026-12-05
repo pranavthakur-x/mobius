@@ -126,6 +126,9 @@ func StartREPL(app *App) {
 				if err != nil {
 					fmt.Printf("Error: %v\n", err)
 				} else {
+					if err := app.persistActiveChat(context.Background(), selectedID); err != nil {
+						fmt.Printf("Error: %v\n", err)
+					}
 					fmt.Printf("Switched to session: '%s'\n", s.Name())
 				}
 			}
@@ -194,6 +197,9 @@ func handleNewChat(app *App) {
 	sm := app.Sessions
 	if unstarted := sm.GetUnstarted(); unstarted != nil {
 		_, _ = sm.SwitchSession(unstarted.ID)
+		if err := app.persistActiveChat(context.Background(), unstarted.ID); err != nil {
+			fmt.Printf("Error: %v\n", err)
+		}
 		fmt.Printf("Reusing empty session '%s' (ID: %s).\n", unstarted.Name(), unstarted.ID)
 		return
 	}
@@ -214,6 +220,10 @@ func handleNewChat(app *App) {
 	newSess := sm.CreateSession("New Chat", orch.Agent)
 	newSess.MarkStarted("New Chat")
 	app.Workspaces.Register(newSess.ID, ws)
+	if err := app.persistNewChat(context.Background(), newSess); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
 	fmt.Printf("Started new session '%s' (ID: %s)\n", newSess.Name(), newSess.ID)
 }
 

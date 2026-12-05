@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -58,7 +57,9 @@ func (b *TUIBackend) ListChats() []tui.ChatSnapshot {
 // session and workspace.
 func (b *TUIBackend) NewChat(ctx context.Context) (tui.ChatSnapshot, error) {
 	if unstarted := b.app.Sessions.GetUnstarted(); unstarted != nil {
-		_, _ = b.app.Sessions.SwitchSession(unstarted.ID)
+		if err := b.SwitchChat(unstarted.ID); err != nil {
+			return tui.ChatSnapshot{}, err
+		}
 		return tui.ChatSnapshot{ID: unstarted.ID, Name: unstarted.Name()}, nil
 	}
 	provider, err := b.app.Config.GetProviderForModel("")
@@ -75,7 +76,9 @@ func (b *TUIBackend) NewChat(ctx context.Context) (tui.ChatSnapshot, error) {
 	newSess := b.app.Sessions.CreateSession("New Chat", orch.Agent)
 	newSess.MarkStarted("New Chat")
 	b.app.Workspaces.Register(newSess.ID, ws)
-	_ = session.EnsureChat(b.app.ChatDir, newSess.ID, newSess.Name())
+	if err := b.app.persistNewChat(ctx, newSess); err != nil {
+		return tui.ChatSnapshot{}, err
+	}
 	return tui.ChatSnapshot{ID: newSess.ID, Name: newSess.Name()}, nil
 }
 
@@ -83,7 +86,7 @@ func (b *TUIBackend) NewChat(ctx context.Context) (tui.ChatSnapshot, error) {
 func (b *TUIBackend) SwitchChat(chatID string) error {
 	_, err := b.app.Sessions.SwitchSession(chatID)
 	if err == nil {
-		_ = session.SetActiveChat(b.app.ChatDir, chatID)
+		err = b.app.persistActiveChat(context.Background(), chatID)
 	}
 	return err
 }
@@ -99,20 +102,26 @@ func (b *TUIBackend) DeleteChat(ctx context.Context, chatID string) (tui.ChatSna
 	if err != nil {
 		return tui.ChatSnapshot{}, err
 	}
-	eventsDir := filepath.Join(filepath.Dir(b.app.ChatDir), "events")
-	if err := session.DeleteChat(b.app.ChatDir, eventsDir, chatID); err != nil {
-		return tui.ChatSnapshot{}, err
+	if b.app.Chats != nil {
+		if err := b.app.Chats.DeleteChat(ctx, chatID); err != nil {
+			return tui.ChatSnapshot{}, err
+		}
 	}
 	if next == nil {
 		return b.NewChat(ctx)
 	}
-	_ = session.SetActiveChat(b.app.ChatDir, next.ID)
+	if err := b.app.persistActiveChat(ctx, next.ID); err != nil {
+		return tui.ChatSnapshot{}, err
+	}
 	return tui.ChatSnapshot{ID: next.ID, Name: next.Name()}, nil
 }
 
 // History returns the recorded transcript turns for chatID.
 func (b *TUIBackend) History(chatID string) []tui.HistoryTurn {
-	turns, err := session.History(b.app.ChatDir, chatID)
+	if b.app.Chats == nil {
+		return nil
+	}
+	turns, err := b.app.Chats.History(context.Background(), chatID)
 	if err != nil {
 		return nil
 	}

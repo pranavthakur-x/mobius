@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 )
@@ -71,17 +70,19 @@ func (w *WriteTool) Execute(ctx context.Context, jsonArgs string) (string, error
 		return "", fmt.Errorf("file path cannot be empty")
 	}
 
-	targetPath := path
-	if !filepath.IsAbs(path) && w.WorkingDir != "" {
-		targetPath = filepath.Join(w.WorkingDir, path)
+	root, relative, err := openWorkspacePath(w.WorkingDir, path)
+	if err != nil {
+		return "", err
 	}
+	defer root.Close()
+	targetPath := filepath.Join(root.Name(), relative)
 
 	// Auto-create parent directories if they don't exist
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+	if err := root.MkdirAll(filepath.Dir(relative), 0755); err != nil {
 		return "", fmt.Errorf("failed to create parent directories: %w", err)
 	}
 
-	if err := os.WriteFile(targetPath, []byte(req.Content), 0644); err != nil {
+	if err := root.WriteFile(relative, []byte(req.Content), 0644); err != nil {
 		return "", fmt.Errorf("failed to write to '%s': %w", targetPath, err)
 	}
 

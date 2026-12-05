@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"strings"
 )
@@ -65,12 +65,14 @@ func (l *ListDirTool) Execute(ctx context.Context, jsonArgs string) (string, err
 		path = "."
 	}
 
-	targetPath := path
-	if !filepath.IsAbs(path) && l.workingDir != "" {
-		targetPath = filepath.Join(l.workingDir, path)
+	root, relative, err := openWorkspacePath(l.workingDir, path)
+	if err != nil {
+		return "", err
 	}
+	defer root.Close()
+	targetPath := filepath.Join(root.Name(), relative)
 
-	entries, err := os.ReadDir(targetPath)
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(filepath.Clean(relative)))
 	if err != nil {
 		return "", fmt.Errorf("failed to list directory '%s': %w", targetPath, err)
 	}

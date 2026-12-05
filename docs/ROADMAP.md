@@ -30,7 +30,7 @@ This document tracks our progressive build of the **Go Agent Harness** and the G
   - [x] Safe cut-point & tool-pairing integrity compactor (`pkg/agentctx/compactor.go`)
   - [x] Observation interceptor & artifact store (`internal/artifact/`)
   - [x] Dynamic pricing & live USD/INR budget tracker (`internal/budget/tracker.go`)
-  - [x] Structured append-only JSONL EventStore (`pkg/events/store.go`)
+  - [x] Structured event history in SQLite (`internal/runstore/events.go`)
   - *Go Concepts Learned: `context.Context` (timeouts & cancellation), Slices & memory layout, String/Rune metrics, State machines*
 
 - [ ] **Milestone 4: Evaluation Benchmark Harness & Concurrency**

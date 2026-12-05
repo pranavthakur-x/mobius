@@ -1,16 +1,13 @@
-// Package session manages active agent sessions, session switching, and
-// disk-persisted chat transcript storage and legacy event imports.
+// Package session manages active agent sessions and defines the interface for
+// storing chat transcripts.
 //
 // Key types and entry points are [Session], [NewSession], [NewRoleSession],
-// [Manager], [NewManager], [ChatRecord], [TranscriptTurn], [LoadChats],
-// [EnsureChat], [DeleteChat], and [ImportEventChats].
+// [Manager], [NewManager], [ChatStore], [ChatRecord], and [TranscriptTurn].
 //
 // # Concurrency
 //
 // [Session] and [Manager] are safe for concurrent use via internal RWMutex
-// synchronization. File-backed chat operations ([LoadChats], [EnsureChat],
-// [DeleteChat], [ImportEventChats], and related helpers) are serialized
-// process-wide by an internal mutex.
+// synchronization.
 //
 // # Boundaries
 //

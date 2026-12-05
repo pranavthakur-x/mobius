@@ -16,7 +16,6 @@ const (
 	cmdTell
 	cmdSteer
 	cmdTeamLead
-	cmdDecide
 )
 
 // HelpText returns formatted documentation of slash commands, mentions, and shortcuts.
@@ -48,25 +47,22 @@ func HelpText() string {
 
 type parsedCommand struct {
 	kind      commandKind
-	mention   mentionMatch
 	teamID    string
 	roleID    string
 	task      string
 	directive string
 	deptID    string
-	raw       string
 }
 
 type mentionMatch struct {
-	roleID   string
-	roleName string
-	task     string
+	roleID string
+	task   string
 }
 
 // parseInput applies command precedence to user input.
 func parseInput(input string, mgr *Manager) parsedCommand {
 	trimmed := strings.TrimSpace(input)
-	out := parsedCommand{raw: trimmed}
+	var out parsedCommand
 	if trimmed == "" {
 		return out
 	}
@@ -86,7 +82,6 @@ func parseInput(input string, mgr *Manager) parsedCommand {
 
 	if m, ok := parseMention(trimmed, mgr); ok {
 		out.kind = cmdMention
-		out.mention = m
 		out.roleID = m.roleID
 		out.task = m.task
 		return out
@@ -121,7 +116,6 @@ func parseInput(input string, mgr *Manager) parsedCommand {
 		return out
 	}
 
-	out.kind = cmdDecide
 	return out
 }
 
@@ -152,9 +146,8 @@ func parseMention(input string, mgr *Manager) (mentionMatch, bool) {
 			return mentionMatch{}, false
 		}
 		return mentionMatch{
-			roleID:   r.ID,
-			roleName: r.Name,
-			task:     task,
+			roleID: r.ID,
+			task:   task,
 		}, true
 	}
 	return mentionMatch{}, false

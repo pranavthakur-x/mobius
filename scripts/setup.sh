@@ -26,7 +26,7 @@ else
 fi
 
 # 3. Create required runtime directories
-mkdir -p .mobius/artifacts .mobius/events bin
+mkdir -p bin
 
 # 4. Tidy dependencies
 echo "==> Tidying dependencies..."

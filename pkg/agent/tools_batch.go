@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"mobius/internal/artifact"
 	"mobius/pkg/agentctx"
@@ -23,7 +24,10 @@ func toolModifiesFiles(name string) bool {
 func (a *Agent) executeToolCall(ctx context.Context, tc llm.ToolCall) toolCallOutcome {
 	out := toolCallOutcome{toolCall: tc}
 
-	tool, err := a.registry.Get(tc.Function.Name)
+	a.mu.RLock()
+	registry := a.registry
+	a.mu.RUnlock()
+	tool, err := registry.Get(tc.Function.Name)
 	if err != nil {
 		out.output = fmt.Sprintf("Error: tool '%s' not found", tc.Function.Name)
 		out.toolErr = out.output
@@ -42,7 +46,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc llm.ToolCall) toolCallOu
 
 // runToolCalls executes all tool calls from one model turn. Independent calls run
 // concurrently; results are applied to context and telemetry in original call order.
-func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContext, step int, calls []llm.ToolCall) bool {
+func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContext, step int, calls []llm.ToolCall, record ...func(events.Event)) bool {
 	if len(calls) == 0 {
 		return false
 	}
@@ -72,46 +76,33 @@ func (a *Agent) runToolCalls(ctx context.Context, c *agentctx.ConversationContex
 	fileModified := false
 	for i, outcome := range outcomes {
 		tc := calls[i]
-		if toolModifiesFiles(tc.Function.Name) {
-			fileModified = true
-		}
-
+		modified := outcome.toolErr == "" && toolModifiesFiles(tc.Function.Name)
+		fileModified = fileModified || modified
 		a.emitLine("[Tool] %s(%s)\n", tc.Function.Name, tc.Function.Arguments)
 
-		output := outcome.output
-		toolErr := outcome.toolErr
-
+		output, ref := outcome.output, ""
 		if a.artifactStore != nil {
 			result := artifact.Intercept(a.artifactStore, a.threadID, tc.Function.Name, output)
-			c.AddToolResult(tc.ID, result.Observation)
-			if a.events != nil {
-				_ = a.events.Append(ctx, events.Event{
-					ThreadID:   a.threadID,
-					Step:       step,
-					Type:       events.EventToolResult,
-					ToolCallID: tc.ID,
-					ToolName:   tc.Function.Name,
-					ToolArgs:   tc.Function.Arguments,
-					ToolOutput: result.Observation,
-					ContentRef: result.ArtifactRef,
-					ToolError:  toolErr,
-				})
-			}
-			continue
+			output, ref = result.Observation, result.ArtifactRef
 		}
-
+		emit := func(event events.Event) {
+			event.ThreadID, event.Step = a.threadID, step
+			if len(record) > 0 {
+				record[0](event)
+			} else if a.events != nil {
+				_ = a.events.Append(ctx, event)
+			}
+		}
 		c.AddToolResult(tc.ID, output)
-		if a.events != nil {
-			_ = a.events.Append(ctx, events.Event{
-				ThreadID:   a.threadID,
-				Step:       step,
-				Type:       events.EventToolResult,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Function.Name,
-				ToolArgs:   tc.Function.Arguments,
-				ToolOutput: output,
-				ToolError:  toolErr,
-			})
+		emit(events.Event{
+			Type: events.EventToolResult, ToolCallID: tc.ID, ToolName: tc.Function.Name,
+			ToolOutput: output, ContentRef: ref, ToolError: outcome.toolErr,
+		})
+		if modified {
+			var args struct{ Path string }
+			if json.Unmarshal([]byte(tc.Function.Arguments), &args) == nil && args.Path != "" {
+				emit(events.Event{Type: events.EventFileChanged, Content: args.Path, ToolCallID: tc.ID})
+			}
 		}
 	}
 

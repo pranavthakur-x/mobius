@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
+	"mobius/internal/runstore"
 	"mobius/pkg/agent"
 	"mobius/pkg/events"
 	"mobius/pkg/llm"
@@ -19,14 +21,18 @@ import (
 
 // App bundles shared CLI wiring for workspaces and sessions.
 type App struct {
-	Sessions   *session.Manager
-	Workspaces *orchestrator.WorkspaceRegistry
-	RoleStore  *roles.Store
-	BaseTools  *tools.Registry
-	Config     *llm.Config
-	Events     events.EventStore
-	ChatDir    string
-	WorkDir    string
+	Sessions    *session.Manager
+	Workspaces  *orchestrator.WorkspaceRegistry
+	RoleStore   *roles.Store
+	BaseTools   *tools.Registry
+	Config      *llm.Config
+	Events      events.EventStore
+	Chats       session.ChatStore
+	runStore    *runstore.Store
+	artifactDir string
+	workDir     string
+	TrackRuns   bool
+	workDirMu   sync.RWMutex
 }
 
 // NewApp creates session/workspace wiring for interactive and one-shot CLI.
@@ -38,8 +44,7 @@ func NewApp(sm *session.Manager, ws *orchestrator.WorkspaceRegistry, store *role
 		BaseTools:  base,
 		Config:     cfg,
 		Events:     ev,
-		ChatDir:    ".mobius/chats",
-		WorkDir:    ".",
+		workDir:    ".",
 	}
 }
 
@@ -48,6 +53,10 @@ func (a *App) SetWorkDir(dir string) (string, error) {
 	if a == nil {
 		return "", fmt.Errorf("app is required")
 	}
+	if !a.workDirMu.TryLock() {
+		return "", fmt.Errorf("wait for the current task to finish before changing the work directory")
+	}
+	defer a.workDirMu.Unlock()
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return "", fmt.Errorf("path is required")
@@ -67,7 +76,7 @@ func (a *App) SetWorkDir(dir string) (string, error) {
 	if err != nil || !info.IsDir() {
 		return "", fmt.Errorf("%s is not a directory", dir)
 	}
-	a.WorkDir = abs
+	a.workDir = abs
 	if a.BaseTools != nil {
 		a.BaseTools.SetWorkDir(abs)
 	}
@@ -77,7 +86,7 @@ func (a *App) SetWorkDir(dir string) (string, error) {
 			if err != nil || sess.Agent == nil {
 				continue
 			}
-			a.attachSensors(sess.Agent)
+			sess.Agent.SetSensors(sensors.LoadForDir(abs))
 		}
 	}
 	return abs, nil
@@ -87,18 +96,20 @@ func (a *App) attachSensors(ag *agent.Agent) {
 	if ag == nil || a == nil {
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(a.WorkDir, "AGENTS.md"))
-	if err != nil {
-		ag.SetSensors(sensors.NewRegistry())
-		return
-	}
-	ag.SetSensors(sensors.NewRegistryFromGuide(a.WorkDir, string(data)))
+	ag.SetSensors(sensors.LoadForDir(a.CurrentWorkDir()))
+}
+
+// CurrentWorkDir returns the selected tool directory.
+func (a *App) CurrentWorkDir() string {
+	a.workDirMu.RLock()
+	defer a.workDirMu.RUnlock()
+	return a.workDir
 }
 
 // AgentFactory builds agents using the shared event store.
 func (a *App) AgentFactory() orchestrator.AgentFactory {
 	return func(registry *tools.Registry, model orchestrator.ModelSpec) (*agent.Agent, error) {
-		return agent.NewAgent(model.Provider, registry, model.Name, model.PromptPrice, model.CompletionPrice, a.Events)
+		return agent.NewAgentWithArtifacts(model.Provider, registry, model.Name, model.PromptPrice, model.CompletionPrice, a.Events, a.artifactDir)
 	}
 }
 
@@ -289,5 +300,31 @@ func (a *App) DispatchUserInput(ctx context.Context, sess *session.Session, inpu
 	if sync {
 		mode = orchestrator.DispatchSync
 	}
-	return ws.Handle(ctx, input, mode)
+	a.workDirMu.RLock()
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			a.workDirMu.RUnlock()
+		}
+	}()
+	var result orchestrator.DispatchResult
+	if a.TrackRuns {
+		result, err = ws.HandleStored(ctx, input, mode, sess.ID, a.workDir, a.runStore)
+	} else {
+		result, err = ws.Handle(ctx, input, mode)
+	}
+	if result.Done == nil {
+		return result, err
+	}
+	done := make(chan orchestrator.WorkerResult, 1)
+	go func(original <-chan orchestrator.WorkerResult) {
+		outcome := func() orchestrator.WorkerResult {
+			defer a.workDirMu.RUnlock()
+			return <-original
+		}()
+		done <- outcome
+	}(result.Done)
+	handedOff = true
+	result.Done = done
+	return result, err
 }

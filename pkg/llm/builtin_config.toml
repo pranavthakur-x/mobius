@@ -3,7 +3,7 @@
 # ==============================================================================
 
 # Default model used if none is specified
-default_model = "deepseek/deepseek-v4.1-flash"
+default_model = "openrouter/free"
 
 # ------------------------------------------------------------------------------
 # Provider Registry
@@ -14,9 +14,10 @@ default_model = "deepseek/deepseek-v4.1-flash"
 [providers.openrouter]
 name = "OpenRouter"
 type = "openai"
-base_url = "https://openrouter.ai/api/v1/cursor"
+base_url = "https://openrouter.ai/api/v1"
 env_key = "OPENROUTER_API_KEY"
 models = [
+  "openrouter/free",
   "deepseek/deepseek-v4.1-flash",
   "openai/gpt-4o-mini",
   "openai/gpt-4o",
@@ -74,6 +75,7 @@ models = ["llama3", "qwen2.5-coder", "deepseek-r1"]
 # ------------------------------------------------------------------------------
 
 [pricing.prompt]
+"openrouter/free" = 0
 "openai/gpt-4o-mini" = 0.15
 "openai/gpt-4o" = 2.50
 "anthropic/claude-3.5-sonnet" = 3.00
@@ -93,6 +95,7 @@ models = ["llama3", "qwen2.5-coder", "deepseek-r1"]
 
 
 [pricing.completion]
+"openrouter/free" = 0
 "openai/gpt-4o-mini" = 0.60
 "openai/gpt-4o" = 10.00
 "anthropic/claude-3.5-sonnet" = 15.00
