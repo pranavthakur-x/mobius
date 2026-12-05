@@ -19,7 +19,7 @@ SQLite uses WAL mode so readers can inspect progress during writes. The CLI shar
 
 ## Existing workspaces
 
-Mobius now uses `.mobius/mobius.db` as its only database for chats, events, orchestrations, and runs. For a workspace with history in `.mobius/chats/`, `.mobius/events/`, or `.mobius/runs.db`, use a build with the legacy importer once before switching to this version. Keep the originals until you have verified the imported history.
+Mobius uses `.mobius/mobius.db` for chats, events, orchestrations, and runs. Close any old Mobius processes and run `mobius [directory] migrate` to import history from `.mobius/chats/`, `.mobius/events/`, or `.mobius/runs.db`. The import runs in one transaction, preserves existing SQLite chats and runs, and keeps the original files. Running it again for the same workspace skips an already completed import.
 
 The database belongs to the launch workspace. Changing the tool directory during a session keeps chat and run history in that database.
 
@@ -35,6 +35,7 @@ Run these from the workspace where you launched Mobius, or put that workspace be
 
 | Command | What it does |
 | --- | --- |
+| `mobius [directory] migrate` | Import the workspace's old saved history into SQLite |
 | `mobius runs view [run-id]` | List runs or show one run's history |
 | `mobius runs diff <run-id>` | Read the worktree changes |
 | `mobius runs continue <run-id> [--model <model>]` | Continue from the saved worker checkpoint |

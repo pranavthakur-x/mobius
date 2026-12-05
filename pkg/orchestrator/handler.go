@@ -26,13 +26,6 @@ func (w *Workspace) HandleTracked(ctx context.Context, input string, mode Dispat
 // HandleStored persists delegated runs in the supplied workspace store.
 func (w *Workspace) HandleStored(ctx context.Context, input string, mode DispatchMode, chatID, workspace string, store *runstore.Store) (DispatchResult, error) {
 	request := &trackedRequest{Record: runstore.Record{ChatID: chatID, Workspace: workspace, Request: input}, store: store}
-	if store != nil && chatID != "" {
-		id, err := store.StartOrchestration(ctx, chatID, workspace, input)
-		if err != nil {
-			return DispatchResult{}, err
-		}
-		request.OrchestrationID = id
-	}
 	return w.handle(ctx, input, mode, request)
 }
 
@@ -42,20 +35,31 @@ type trackedRequest struct {
 }
 
 func (w *Workspace) handle(ctx context.Context, input string, mode DispatchMode, record *trackedRequest) (DispatchResult, error) {
-	res, err := w.route(ctx, input, mode, record)
+	pc := parseInput(input, w.manager)
+	if record != nil && record.store != nil && record.ChatID != "" && record.OrchestrationID == "" && strings.TrimSpace(input) != "" {
+		switch pc.kind {
+		case cmdNone, cmdMention, cmdTeamLead:
+			id, err := record.store.StartOrchestration(ctx, record.ChatID, record.Workspace, input)
+			if err != nil {
+				return DispatchResult{}, err
+			}
+			record.OrchestrationID = id
+		}
+	}
+	res, err := w.route(ctx, input, pc, mode, record)
 	if record != nil && record.OrchestrationID != "" {
 		var saveErr error
 		switch {
 		case err != nil && res.Kind != KindDelegate && ctx.Err() == nil:
 			saveErr = record.store.FinishRouting(ctx, record.OrchestrationID, "failed", "", err.Error())
-		case err == nil && res.Kind == KindCommand:
+		case err == nil && res.Kind == KindCommand: // A resumed record from an older build may be a command.
 			saveErr = record.store.FinishRouting(ctx, record.OrchestrationID, "replied", res.Reply, "")
 		}
 		if saveErr != nil {
 			err = errors.Join(err, fmt.Errorf("save orchestration outcome: %w", saveErr))
 		}
 	}
-	if err == nil {
+	if err == nil && res.Kind != KindCommand {
 		w.rememberTurn(input, res.Reply)
 	}
 	return res, err
@@ -76,9 +80,7 @@ func (w *Workspace) rememberTurn(user, assistant string) {
 	}
 }
 
-func (w *Workspace) route(ctx context.Context, input string, mode DispatchMode, record *trackedRequest) (DispatchResult, error) {
-	pc := parseInput(input, w.manager)
-
+func (w *Workspace) route(ctx context.Context, input string, pc parsedCommand, mode DispatchMode, record *trackedRequest) (DispatchResult, error) {
 	switch pc.kind {
 	case cmdHelp:
 		return DispatchResult{Kind: KindCommand, Reply: HelpText()}, nil
@@ -95,13 +97,8 @@ func (w *Workspace) route(ctx context.Context, input string, mode DispatchMode, 
 		}
 		return DispatchResult{Kind: KindCommand, Reply: fmt.Sprintf("Created team %q.", pc.deptID)}, nil
 	case cmdTell, cmdSteer:
-		running, err := w.manager.AddDirective(pc.teamID, pc.directive)
-		if err != nil {
+		if _, err := w.manager.AddDirective(pc.teamID, pc.directive); err != nil {
 			return DispatchResult{}, err
-		}
-		note := fmt.Sprintf("[Team directive] %s", pc.directive)
-		for _, worker := range running {
-			worker.Session.Agent.PushNote(note)
 		}
 		return DispatchResult{Kind: KindCommand, Reply: fmt.Sprintf("Recorded directive for team %q.", pc.teamID)}, nil
 	case cmdMention:
@@ -299,8 +296,7 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 			}
 			answer, err = worker.Session.Agent.RunObserved(runCtx, conversation, instruction, observer)
 			if err != nil {
-				finalize()
-				w.manager.Release(teamID, roleID)
+				w.manager.FinishWorkerRun(teamID, roleID, nil, finalize)
 				break
 			}
 			if w.manager.FinishWorkerRun(teamID, roleID, worker.Session.Agent, finalize) {

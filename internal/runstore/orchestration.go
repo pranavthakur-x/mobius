@@ -108,6 +108,8 @@ func (s *Store) OrchestratorMemory(ctx context.Context, chatID string) ([]Memory
 	rows, err := s.db.QueryContext(ctx, `SELECT o.user_input, `+orchestrationReply+`, `+workerOutcome+`,
 		COALESCE(r.status, ''), COALESCE(r.team_id || '/' || r.role_id, '')
 		FROM (SELECT rowid AS position, * FROM orchestrations WHERE chat_id = ?
+			AND NOT (status = 'replied' AND decision_json = '')
+			AND lower(trim(user_input)) NOT IN ('/help', '/teams', '/reload-roles')
 			ORDER BY created_at DESC, position DESC LIMIT 8) o
 		LEFT JOIN runs r ON r.id = o.worker_run_id ORDER BY o.created_at, o.position`, chatID)
 	if err != nil {

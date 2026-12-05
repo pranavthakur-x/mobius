@@ -25,6 +25,7 @@ func printUsage() {
 
 Usage:
   mobius [flags] [directory] [instruction]
+  mobius [directory] migrate
   mobius [directory] runs view [run-id]
   mobius [directory] runs diff <run-id>
   mobius [directory] runs merge <run-id> [--continue]
@@ -84,6 +85,8 @@ func run(argv []string) error {
 	}
 	ctx := context.Background()
 	switch command.name {
+	case "migrate":
+		return runstore.MigrateLegacy(ctx, os.Stdout, workDir)
 	case "view":
 		return runstore.View(ctx, os.Stdout, workDir, command.id)
 	case "diff":
@@ -246,6 +249,9 @@ type runCommand struct{ name, id, option string }
 func parseRunCommand(args []string) (runCommand, error) {
 	if len(args) == 0 {
 		return runCommand{}, nil
+	}
+	if len(args) == 1 && args[0] == "migrate" {
+		return runCommand{name: "migrate"}, nil
 	}
 	if args[0] == "orchestration" {
 		if len(args) == 3 && runstore.IsOrchestrationID(args[2]) {

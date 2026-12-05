@@ -19,7 +19,7 @@ type Manager struct {
 	mu      sync.Mutex
 	teams   map[string]*Team
 	order   []string
-	claims  map[claimKey]struct{}
+	claims  map[claimKey]chan struct{} // nil while running, closed on release after finalization
 	store   *roles.Store
 	factory AgentFactory
 	model   ModelSpec
@@ -30,7 +30,7 @@ func newManager(store *roles.Store, base *tools.Registry, model ModelSpec, facto
 	return &Manager{
 		teams:   make(map[string]*Team),
 		order:   nil,
-		claims:  make(map[claimKey]struct{}),
+		claims:  make(map[claimKey]chan struct{}),
 		store:   store,
 		factory: factory,
 		model:   model,
@@ -190,38 +190,48 @@ func (m *Manager) TryClaim(teamID, roleID string) bool {
 	if _, busy := m.claims[key]; busy {
 		return false
 	}
-	m.claims[key] = struct{}{}
+	m.claims[key] = nil
 	return true
 }
 
 // TryClaimOrPushNote tries to claim the worker under the manager lock, or enqueues
 // note on the agent when the slot is already busy (same critical section).
 func (m *Manager) TryClaimOrPushNote(teamID, roleID string, ag *agent.Agent, note string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	key := claimKey{teamID: teamID, roleID: roleID}
-	if _, busy := m.claims[key]; busy {
-		if ag != nil {
-			ag.PushNote(note)
+	for {
+		m.mu.Lock()
+		finalizing, busy := m.claims[key]
+		switch {
+		case !busy:
+			m.claims[key] = nil
+			m.mu.Unlock()
+			return true
+		case finalizing == nil:
+			if ag != nil {
+				ag.PushNote(note)
+			}
+			m.mu.Unlock()
+			return false
 		}
-		return false
+		m.mu.Unlock()
+		<-finalizing
 	}
-	m.claims[key] = struct{}{}
-	return true
 }
 
 // FinishWorkerRun releases the worker claim unless the agent still has pending notes.
-// The claim check and release are atomic with respect to TryClaimOrPushNote.
+// Keep the slot claimed during cleanup, while allowing other slots to proceed.
 func (m *Manager) FinishWorkerRun(teamID, roleID string, ag *agent.Agent, finalize func()) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if ag != nil && ag.HasPendingNotes() {
+		m.mu.Unlock()
 		return false
 	}
+	m.claims[claimKey{teamID: teamID, roleID: roleID}] = make(chan struct{})
+	m.mu.Unlock()
 	if finalize != nil {
 		finalize()
 	}
-	delete(m.claims, claimKey{teamID: teamID, roleID: roleID})
+	m.Release(teamID, roleID)
 	return true
 }
 
@@ -229,7 +239,11 @@ func (m *Manager) FinishWorkerRun(teamID, roleID string, ag *agent.Agent, finali
 func (m *Manager) Release(teamID, roleID string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.claims, claimKey{teamID: teamID, roleID: roleID})
+	key := claimKey{teamID: teamID, roleID: roleID}
+	if finalizing := m.claims[key]; finalizing != nil {
+		close(finalizing)
+	}
+	delete(m.claims, key)
 }
 
 // IsClaimed reports whether a worker slot is busy.
@@ -240,7 +254,7 @@ func (m *Manager) IsClaimed(teamID, roleID string) bool {
 	return ok
 }
 
-// AddDirective appends a standing directive and returns workers in that team that are currently claimed.
+// AddDirective records a standing directive and sends it to active workers.
 func (m *Manager) AddDirective(teamID, directive string) ([]*Worker, error) {
 	directive = strings.TrimSpace(directive)
 	if directive == "" {
@@ -256,7 +270,8 @@ func (m *Manager) AddDirective(teamID, directive string) ([]*Worker, error) {
 	var running []*Worker
 	for _, w := range team.workers {
 		key := claimKey{teamID: teamID, roleID: w.RoleID}
-		if _, busy := m.claims[key]; busy {
+		if finalizing, busy := m.claims[key]; busy && finalizing == nil {
+			w.Session.Agent.PushNote("[Team directive] " + directive)
 			running = append(running, w)
 		}
 	}

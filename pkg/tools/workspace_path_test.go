@@ -45,3 +45,31 @@ func TestFileToolsConfineWorkspacePaths(t *testing.T) {
 		t.Fatalf("outside file changed: %q, %v", content, err)
 	}
 }
+
+func TestWriteFileAcceptsCanonicalPathForSymlinkedWorkspace(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "workspace")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	writer, err := NewDefaultRegistry(alias).Get("write_file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "canonical.txt"), filepath.Join(alias, "alias.txt")} {
+		args, err := json.Marshal(map[string]string{"path": path, "content": "written"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Execute(context.Background(), string(args)); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, filepath.Base(path)))
+		if err != nil || string(data) != "written" {
+			t.Fatalf("workspace write = %q, err = %v", data, err)
+		}
+	}
+}

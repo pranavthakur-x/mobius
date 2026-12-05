@@ -7,9 +7,9 @@ import (
 	"log"
 	"os"
 
-	"mobius/internal/runstore"
 	"mobius/pkg/agent"
 	"mobius/pkg/agentctx"
+	"mobius/pkg/eventstore"
 	"mobius/pkg/llm"
 	"mobius/pkg/tools"
 )
@@ -100,7 +100,7 @@ func main() {
 	registry := tools.NewDefaultRegistry(".")
 	registry.Register(&CalculatorTool{})
 
-	eventStore, err := runstore.New(ctx, ".")
+	eventStore, err := eventstore.Open(ctx, ".")
 	if err != nil {
 		log.Fatalf("Failed to initialize event store: %v", err)
 	}

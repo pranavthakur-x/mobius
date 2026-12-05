@@ -106,7 +106,7 @@ Tracked workers use their own worktree when possible; non-tracked and fallback r
 ### Chat persistence (`pkg/session`)
 
 - Chat lists, active selection, and transcripts live in the workspace database.
-- This version uses `.mobius/mobius.db`. If a workspace still has data only in the old files, open it once with a Mobius build that includes the legacy importer before switching to this version.
+- Run `mobius [directory] migrate` once to import older chat JSON files, JSONL events, and `runs.db` into `.mobius/mobius.db`. The original files stay in place.
 
 ### Autonomous ReAct runtime (`pkg/agent`)
 
@@ -125,6 +125,7 @@ Tracked workers use their own worktree when possible; non-tracked and fallback r
 ### Telemetry (`pkg/events`)
 
 - Events are saved per thread in the workspace SQLite database. Large tool outputs stay in `.mobius/artifacts/`.
+- Go SDK users can open the same SQLite event store with `eventstore.Open(ctx, workspace)` from `mobius/pkg/eventstore`. See the [basic agent example](examples/basic_agent/main.go).
 
 ---
 

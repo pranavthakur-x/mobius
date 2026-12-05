@@ -76,7 +76,7 @@ func (b *TUIBackend) NewChat(ctx context.Context) (tui.ChatSnapshot, error) {
 	newSess := b.app.Sessions.CreateSession("New Chat", orch.Agent)
 	newSess.MarkStarted("New Chat")
 	b.app.Workspaces.Register(newSess.ID, ws)
-	if err := b.app.Chats.EnsureChat(ctx, newSess.ID, newSess.Name()); err != nil {
+	if err := b.app.persistNewChat(ctx, newSess); err != nil {
 		return tui.ChatSnapshot{}, err
 	}
 	return tui.ChatSnapshot{ID: newSess.ID, Name: newSess.Name()}, nil
@@ -86,7 +86,7 @@ func (b *TUIBackend) NewChat(ctx context.Context) (tui.ChatSnapshot, error) {
 func (b *TUIBackend) SwitchChat(chatID string) error {
 	_, err := b.app.Sessions.SwitchSession(chatID)
 	if err == nil {
-		err = b.app.Chats.SetActiveChat(context.Background(), chatID)
+		err = b.app.persistActiveChat(context.Background(), chatID)
 	}
 	return err
 }
@@ -102,13 +102,15 @@ func (b *TUIBackend) DeleteChat(ctx context.Context, chatID string) (tui.ChatSna
 	if err != nil {
 		return tui.ChatSnapshot{}, err
 	}
-	if err := b.app.Chats.DeleteChat(ctx, chatID); err != nil {
-		return tui.ChatSnapshot{}, err
+	if b.app.Chats != nil {
+		if err := b.app.Chats.DeleteChat(ctx, chatID); err != nil {
+			return tui.ChatSnapshot{}, err
+		}
 	}
 	if next == nil {
 		return b.NewChat(ctx)
 	}
-	if err := b.app.Chats.SetActiveChat(ctx, next.ID); err != nil {
+	if err := b.app.persistActiveChat(ctx, next.ID); err != nil {
 		return tui.ChatSnapshot{}, err
 	}
 	return tui.ChatSnapshot{ID: next.ID, Name: next.Name()}, nil
@@ -116,6 +118,9 @@ func (b *TUIBackend) DeleteChat(ctx context.Context, chatID string) (tui.ChatSna
 
 // History returns the recorded transcript turns for chatID.
 func (b *TUIBackend) History(chatID string) []tui.HistoryTurn {
+	if b.app.Chats == nil {
+		return nil
+	}
 	turns, err := b.app.Chats.History(context.Background(), chatID)
 	if err != nil {
 		return nil

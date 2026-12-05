@@ -82,6 +82,20 @@ func newChatWorkspace(ctx context.Context, roleStore *roles.Store, base *tools.R
 	return ws, sess, nil
 }
 
+func (a *App) persistNewChat(ctx context.Context, sess *session.Session) error {
+	if a.Chats == nil {
+		return nil
+	}
+	return a.Chats.EnsureChat(ctx, sess.ID, sess.Name())
+}
+
+func (a *App) persistActiveChat(ctx context.Context, id string) error {
+	if a.Chats == nil {
+		return nil
+	}
+	return a.Chats.SetActiveChat(ctx, id)
+}
+
 func replayTurns(sess *session.Session, turns []session.TranscriptTurn) {
 	if sess == nil || sess.Context == nil {
 		return

@@ -17,10 +17,18 @@ func openWorkspacePath(dir, path string) (*os.Root, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
-		path, err = filepath.Rel(abs, path)
-		if err != nil || !filepath.IsLocal(path) {
+		canonical, err := filepath.EvalSymlinks(abs)
+		if err != nil {
+			return nil, "", err
+		}
+		relative, err := filepath.Rel(abs, path)
+		if err != nil || !filepath.IsLocal(relative) {
+			relative, err = filepath.Rel(canonical, path)
+		}
+		if err != nil || !filepath.IsLocal(relative) {
 			return nil, "", fmt.Errorf("path is outside the workspace")
 		}
+		dir, path = canonical, relative
 	}
 	if !filepath.IsLocal(path) {
 		return nil, "", fmt.Errorf("path is outside the workspace")

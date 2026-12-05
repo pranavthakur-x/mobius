@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"mobius/internal/runstore"
 	"mobius/internal/testgit"
@@ -18,6 +19,63 @@ import (
 	"mobius/pkg/roles"
 	"mobius/pkg/tools"
 )
+
+func TestWorkerFinalizationKeepsOnlyItsOwnSlotBusy(t *testing.T) {
+	manager := newManager(nil, nil, ModelSpec{}, nil)
+	if !manager.TryClaim("team", "first") {
+		t.Fatal("could not claim worker")
+	}
+	started, finish, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.FinishWorkerRun("team", "first", nil, func() {
+			close(started)
+			<-finish
+		})
+	}()
+	t.Cleanup(func() {
+		close(finish)
+		<-done
+	})
+	<-started
+
+	claims := make(chan [2]bool, 1)
+	go func() {
+		claims <- [2]bool{manager.TryClaim("team", "first"), manager.TryClaim("team", "second")}
+	}()
+	select {
+	case got := <-claims:
+		if got != [2]bool{false, true} {
+			t.Fatalf("claims during finalization = %v", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("finalization blocked other worker claims")
+	}
+}
+
+func TestLocalCommandsStayOutOfOrchestratorMemory(t *testing.T) {
+	chdirModuleRoot(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	store, err := runstore.New(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ws := worktreeTestWorkspace(t, dir, store, &worktreeProvider{})
+	defer ws.Close()
+	for _, input := range []string{"/help", "/teams"} {
+		if result, err := ws.HandleStored(ctx, input, DispatchSync, "chat-test", dir, store); err != nil || result.Kind != KindCommand {
+			t.Fatalf("%s result = %+v, err = %v", input, result, err)
+		}
+	}
+	if turns := ws.recentSnapshot(); len(turns) != 0 {
+		t.Fatalf("live routing memory contains commands: %+v", turns)
+	}
+	if turns, err := store.OrchestratorMemory(ctx, "chat-test"); err != nil || len(turns) != 0 {
+		t.Fatalf("saved routing memory = %+v, err = %v", turns, err)
+	}
+}
 
 type worktreeProvider struct {
 	mu          sync.Mutex
