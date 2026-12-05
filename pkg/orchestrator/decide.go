@@ -22,6 +22,13 @@ func (w *Workspace) Decide(ctx context.Context, userText string) (Decision, erro
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "<team_catalog>\n%s\n</team_catalog>\n", catalog)
+	if running := w.manager.RunningWorkers(); len(running) > 0 {
+		runningJSON, err := json.Marshal(running)
+		if err != nil {
+			return Decision{}, err
+		}
+		fmt.Fprintf(&sb, "<running_workers>\n%s\n</running_workers>\n", runningJSON)
+	}
 	if recent := w.recentSnapshot(); len(recent) > 0 {
 		recentJSON, err := json.Marshal(recent)
 		if err != nil {

@@ -92,6 +92,53 @@ func (m *Manager) Team(id string) (*Team, bool) {
 	return t, ok
 }
 
+// ResolveTeamID maps a token to a live team id by exact id or display name (case-insensitive).
+func (m *Manager) ResolveTeamID(token string) (string, bool) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return "", false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if t, ok := m.teams[token]; ok {
+		return t.ID, true
+	}
+	for _, id := range m.order {
+		t := m.teams[id]
+		if t == nil {
+			continue
+		}
+		if strings.EqualFold(t.ID, token) || strings.EqualFold(t.Name, token) {
+			return t.ID, true
+		}
+	}
+	return "", false
+}
+
+// RunningWorkers returns claimed workers in team YAML order (defensive copy).
+func (m *Manager) RunningWorkers() []RunningWorker {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []RunningWorker
+	for _, id := range m.order {
+		team := m.teams[id]
+		if team == nil {
+			continue
+		}
+		for _, w := range team.workers {
+			if finalizing, busy := m.claims[claimKey{teamID: team.ID, roleID: w.RoleID}]; !busy || finalizing != nil {
+				continue
+			}
+			out = append(out, RunningWorker{
+				TeamID: team.ID,
+				RoleID: w.RoleID,
+				Name:   w.Name,
+			})
+		}
+	}
+	return out
+}
+
 // Teams returns teams in YAML/creation order.
 func (m *Manager) Teams() []*Team {
 	m.mu.Lock()

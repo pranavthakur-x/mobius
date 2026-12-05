@@ -86,6 +86,16 @@ func (p *recordingProvider) Generate(ctx context.Context, req *llm.ChatRequest) 
 	block := p.blockCh
 	release := p.releaseCh
 	replies := append([]string(nil), p.replies...)
+	orchIdx := -1
+	if len(req.Tools) == 0 {
+		orchIdx = 0
+		for _, r := range p.requests {
+			if len(r.Tools) == 0 {
+				orchIdx++
+			}
+		}
+		orchIdx--
+	}
 	p.mu.Unlock()
 
 	if block != nil && len(req.Tools) == 0 && n == 1 {
@@ -126,8 +136,8 @@ func (p *recordingProvider) Generate(ctx context.Context, req *llm.ChatRequest) 
 		return &llm.ChatResponse{Content: "worker-finished", Usage: llm.Usage{PromptTokens: 1, CompletionTokens: 1}}, nil
 	}
 	var content string
-	if n-1 < len(replies) {
-		content = replies[n-1]
+	if orchIdx >= 0 && orchIdx < len(replies) {
+		content = replies[orchIdx]
 	} else {
 		content = `{"think":"ok","action":"reply","reply":"hello","team_id":"","role_id":"","task":""}`
 	}
@@ -141,6 +151,19 @@ func (p *recordingProvider) lastRequest() *llm.ChatRequest {
 		return nil
 	}
 	return p.requests[len(p.requests)-1]
+}
+
+func (p *recordingProvider) lastOrchestratorRequest() *llm.ChatRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := len(p.requests) - 1; i >= 0; i-- {
+		if len(p.requests[i].Tools) == 0 {
+			cp := *p.requests[i]
+			cp.Message = append([]llm.Message(nil), p.requests[i].Message...)
+			return &cp
+		}
+	}
+	return nil
 }
 
 func (p *recordingProvider) orchestratorCalls() int {
@@ -595,6 +618,100 @@ func TestDecideUserMessageJSON(t *testing.T) {
 	var decoded string
 	if err := json.Unmarshal([]byte(inner), &decoded); err != nil {
 		t.Fatalf("user_message must be JSON string: %v", err)
+	}
+}
+
+func TestTellMeIsNormalDecideNotTeamCommand(t *testing.T) {
+	chdirModuleRoot(t)
+	provider := &recordingProvider{
+		replies: []string{`{"think":"t","action":"reply","reply":"the agentic loop is ReAct","team_id":"","role_id":"","task":""}`},
+	}
+	ws := newTestWorkspace(t, provider)
+	res, err := ws.Handle(context.Background(), "Tell me about agentic flow", DispatchSync)
+	if err != nil {
+		t.Fatalf("Handle: %v", err)
+	}
+	if res.Kind != KindReply {
+		t.Fatalf("kind = %s, want reply (not unknown team command)", res.Kind)
+	}
+	if provider.orchestratorCalls() != 1 {
+		t.Fatalf("expected Decide to run, got %d orchestrator calls", provider.orchestratorCalls())
+	}
+}
+
+func TestDecideSeesRunningWorkersAndQueuesFollowUp(t *testing.T) {
+	chdirModuleRoot(t)
+	provider := &recordingProvider{
+		blockCh:   make(chan struct{}),
+		releaseCh: make(chan struct{}),
+		replies: []string{
+			`{"think":"Code Review is already running; this is a follow-up.","action":"delegate","reply":"","team_id":"engineering","role_id":"code_review","task":"Also explain the agentic flow of the PI agent. Answer only."}`,
+		},
+	}
+	ws := newTestWorkspace(t, provider)
+	ctx := context.Background()
+
+	res1, err := ws.Handle(ctx, "*Code Review review the repo", DispatchAsync)
+	if err != nil {
+		t.Fatalf("start worker: %v", err)
+	}
+	waitUntil(t, 3*time.Second, func() bool {
+		return ws.manager.IsClaimed("engineering", "code_review")
+	}, "code review claimed")
+
+	res2, err := ws.Handle(ctx, "Tell me about agentic flow of PI agent in the repo", DispatchAsync)
+	if err != nil {
+		t.Fatalf("follow-up Handle: %v", err)
+	}
+	if res2.Kind != KindDelegate {
+		t.Fatalf("kind = %s, want delegate follow-up", res2.Kind)
+	}
+	if !strings.Contains(res2.Reply, "Queued follow-up") {
+		t.Fatalf("reply = %q, want queued follow-up ack", res2.Reply)
+	}
+	if res2.Done != nil {
+		t.Fatal("queued follow-up must not start a second worker run")
+	}
+
+	req := provider.lastOrchestratorRequest()
+	if req == nil {
+		t.Fatal("missing orchestrator Decide request")
+	}
+	var userBody string
+	for _, m := range req.Message {
+		if m.Role == llm.RoleUser {
+			userBody = m.Content
+		}
+	}
+	if !strings.Contains(userBody, "<running_workers>") {
+		t.Fatalf("Decide payload missing running_workers: %s", userBody)
+	}
+	if !strings.Contains(userBody, `"role_id":"code_review"`) {
+		t.Fatalf("running_workers should list code_review: %s", userBody)
+	}
+
+	worker, _ := ws.manager.WorkerFor("engineering", "code_review")
+	close(provider.releaseCh)
+	<-res1.Done
+
+	found := false
+	for _, m := range worker.Session.Context.Messages() {
+		if m.Role == llm.RoleUser && strings.Contains(m.Content, "agentic flow of the PI agent") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("follow-up should be queued as a user note on the running Code Review worker")
+	}
+}
+
+func TestOrchestratorPromptDistinguishesRunningFollowUp(t *testing.T) {
+	if !strings.Contains(orchestratorSystemPrompt, "<running_workers>") {
+		t.Fatal("prompt must mention running_workers")
+	}
+	if !strings.Contains(orchestratorSystemPrompt, `never a team named "me"`) {
+		t.Fatal("prompt must reject English tell-me as a team command")
 	}
 }
 
