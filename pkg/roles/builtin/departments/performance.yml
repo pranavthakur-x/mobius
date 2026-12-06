@@ -1,0 +1,6 @@
+id: performance
+name: Performance & SRE
+roles:
+  - performance_engineer
+  - incident_debugger
+default_lead: performance_engineer

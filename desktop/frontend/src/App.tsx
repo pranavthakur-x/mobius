@@ -23,6 +23,7 @@ import { WorkspacePane } from './components/WorkspacePane';
 import { ResizeHandle } from './components/ResizeHandle';
 import { CommandPalette } from './components/CommandPalette';
 import { QuickOpenModal } from './components/QuickOpenModal';
+import { StartupSplash } from './components/StartupSplash';
 
 function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -36,9 +37,10 @@ function readStoredWidth(key: string, fallback: number, min: number, max: number
 }
 
 export const App: React.FC = () => {
-  const { preference, resolved, accent, setPreference, setAccent, toggle } = useTheme();
+  const { preference, resolved, setPreference, toggle } = useTheme();
 
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [splashDone, setSplashDone] = useState(false);
   const [activeView, setActiveView] = useState<ActiveView>('chat');
   const [lastAppView, setLastAppView] = useState<ActiveView>('chat');
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('models');
@@ -461,21 +463,26 @@ export const App: React.FC = () => {
     showToast('Reloaded YAML roles');
   };
 
-  if (!snapshot) {
-    return (
-      <div className="h-screen w-screen flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-muted)] gap-2 text-sm">
-        <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
-        <span className="font-mono text-[12px]">Booting Mobius…</span>
-      </div>
-    );
-  }
-
-  const activeChat = snapshot.chats.find((c) => c.id === snapshot.active_chat_id);
-  const contextToShow = scopedContext ?? snapshot.context;
+  const activeChat = snapshot?.chats.find((c) => c.id === snapshot.active_chat_id);
+  const contextToShow = scopedContext ?? snapshot?.context;
   const hasMessages = items.length > 0 || Boolean(streamingText);
 
   return (
     <div className="h-screen w-screen flex bg-[var(--bg-app)] text-[var(--text-primary)] overflow-hidden">
+      {!splashDone && (
+        <StartupSplash
+          ready={Boolean(snapshot)}
+          resolvedTheme={resolved}
+          onDone={() => setSplashDone(true)}
+        />
+      )}
+      {!snapshot ? (
+        <div className="flex-1 flex items-center justify-center bg-[var(--bg-app)] text-[var(--text-muted)] gap-2 text-sm">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+          <span className="font-mono text-[12px]">Booting Mobius…</span>
+        </div>
+      ) : (
+        <>
       {sidebarOpen && (
         <>
           <Sidebar
@@ -646,9 +653,7 @@ export const App: React.FC = () => {
                 limits={snapshot.limits}
                 sensors={snapshot.sensors}
                 themePreference={preference}
-                accent={accent}
                 onSelectTheme={setPreference}
-                onSelectAccent={setAccent}
                 onChanged={() => void refreshAll()}
               />
             )}
@@ -675,7 +680,7 @@ export const App: React.FC = () => {
               gitBranch={snapshot.git_branch}
               gitDirty={snapshot.git_dirty}
               gitFiles={snapshot.git_files ?? []}
-              context={contextToShow}
+              context={contextToShow ?? snapshot.context}
               limits={snapshot.limits}
               teams={snapshot.teams}
               viewRoleId={viewRoleId}
@@ -768,6 +773,8 @@ export const App: React.FC = () => {
         >
           {toast}
         </div>
+      )}
+        </>
       )}
     </div>
   );

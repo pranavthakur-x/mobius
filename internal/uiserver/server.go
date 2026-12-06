@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -23,14 +25,22 @@ const maxJSONBodyBytes = 2 << 20 // 2 MiB
 type Server struct {
 	svc       *workbench.Service
 	staticDir string
+	staticFS  fs.FS
 	mux       *http.ServeMux
 }
 
-// New constructs an HTTP handler wired to svc.
+// New constructs an HTTP handler wired to svc. When staticDir is empty, any
+// frontend assets embedded via `-tags embed_ui` are served automatically.
 func New(svc *workbench.Service, staticDir string) *Server {
+	return NewWithFS(svc, staticDir, embeddedStaticFS())
+}
+
+// NewWithFS constructs an HTTP handler wired to svc with an explicit fallback fs.FS.
+func NewWithFS(svc *workbench.Service, staticDir string, staticFS fs.FS) *Server {
 	s := &Server{
 		svc:       svc,
 		staticDir: strings.TrimSpace(staticDir),
+		staticFS:  staticFS,
 		mux:       http.NewServeMux(),
 	}
 	s.routes()
@@ -864,9 +874,13 @@ func (s *Server) handleSaveConnection(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if s.staticDir == "" {
+		if s.staticFS != nil {
+			s.serveStaticFS(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "Mobius Workbench API is running. Build the frontend with `make ui-build`.\n")
+		_, _ = io.WriteString(w, "Mobius Workbench API is running. Build the frontend with `make ui-build` or `make build-with-ui`.\n")
 		return
 	}
 	clean := filepath.Clean(strings.TrimPrefix(r.URL.Path, "/"))
@@ -896,6 +910,26 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.ServeFile(w, r, indexPath)
+}
+
+func (s *Server) serveStaticFS(w http.ResponseWriter, r *http.Request) {
+	clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if clean == "" || clean == "." {
+		clean = "index.html"
+	}
+	if !fs.ValidPath(clean) {
+		http.NotFound(w, r)
+		return
+	}
+	if info, err := fs.Stat(s.staticFS, clean); err == nil && !info.IsDir() {
+		http.ServeFileFS(w, r, s.staticFS, clean)
+		return
+	}
+	if _, err := fs.Stat(s.staticFS, "index.html"); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFileFS(w, r, s.staticFS, "index.html")
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {

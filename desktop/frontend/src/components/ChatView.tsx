@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   Copy,
@@ -117,9 +118,9 @@ function roleInitials(speaker?: string): string {
 }
 
 function shortRoleName(r: RoleInfo): string {
-  if (r.id.includes('engineer')) return 'Engineer';
-  if (r.id.includes('review')) return 'Review';
-  if (r.id.includes('product')) return 'Product';
+  if (r.id === 'software_engineer') return 'Engineer';
+  if (r.id === 'code_review') return 'Review';
+  if (r.id === 'product_manager') return 'Product';
   return r.name;
 }
 
@@ -224,6 +225,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const prevRunningRef = useRef(running);
   const [targetRoleId, setTargetRoleId] = useState('');
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
+  const [hoveredTeamId, setHoveredTeamId] = useState<string | null>(null);
+  const [submenuSide, setSubmenuSide] = useState<'right' | 'left'>('right');
+  const hoverCloseTimerRef = useRef<number | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [switchingModel, setSwitchingModel] = useState(false);
@@ -251,6 +255,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [gitFiles]);
 
   const folderName = workDir.split('/').filter(Boolean).pop() || workDir;
+  const visibleTeams = useMemo(() => teams.filter((t) => t.roles.length > 0), [teams]);
   const allRoles: RoleInfo[] = useMemo(() => teams.flatMap((t) => t.roles), [teams]);
   const activeRole = useMemo(
     () => allRoles.find((r) => r.id === viewRoleId),
@@ -300,14 +305,61 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const onDocClick = (e: MouseEvent) => {
       if (roleMenuRef.current && !roleMenuRef.current.contains(e.target as Node)) {
         setRoleMenuOpen(false);
+        setHoveredTeamId(null);
       }
       if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
         setModelMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setRoleMenuOpen(false);
+        setHoveredTeamId(null);
+        setModelMenuOpen(false);
+      }
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKeyDown);
+      if (hoverCloseTimerRef.current !== null) {
+        window.clearTimeout(hoverCloseTimerRef.current);
+      }
+    };
   }, []);
+
+  const clearHoverTimer = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
+
+  const openTeamSubmenu = (teamId: string) => {
+    clearHoverTimer();
+    setHoveredTeamId(teamId);
+  };
+
+  const scheduleClearSubmenu = () => {
+    clearHoverTimer();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoveredTeamId(null);
+    }, 120);
+  };
+
+  const toggleRoleMenu = () => {
+    clearHoverTimer();
+    setRoleMenuOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        const rect = roleMenuRef.current?.getBoundingClientRect();
+        setSubmenuSide(rect && window.innerWidth - rect.right < 276 ? 'left' : 'right');
+      }
+      setHoveredTeamId(null);
+      return next;
+    });
+  };
 
   const toggleModelMenu = () => {
     setModelMenuOpen((prev) => {
@@ -819,54 +871,162 @@ export const ChatView: React.FC<ChatViewProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Agent Routing Mode Picker */}
+            {/* Agent Routing Mode Picker — Grouped by Team with Hover Side Submenu */}
             <div ref={roleMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => setRoleMenuOpen((v) => !v)}
+                onClick={toggleRoleMenu}
                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-[var(--bg-hover)] text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
                 <Shield
                   className="w-3 h-3 shrink-0"
                   style={{ color: roleColor(targetRole?.id) }}
                 />
-                <span>{targetRole ? shortRoleName(targetRole) : 'Auto'}</span>
+                <span className="max-w-[140px] truncate">
+                  {targetRole ? shortRoleName(targetRole) : 'Auto'}
+                </span>
                 <ChevronUp className="w-3 h-3 text-[var(--text-muted)]" />
               </button>
 
               {roleMenuOpen && (
                 <div
+                  onMouseLeave={scheduleClearSubmenu}
                   className="absolute bottom-full right-0 mb-2 w-60 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] p-1.5 space-y-0.5 z-40 animate-in"
                   style={{ boxShadow: 'var(--shadow-float)' }}
                 >
-                  <AgentOption
-                    label="Auto"
-                    sub="Orchestrator picks the best agent"
-                    color="var(--emerald)"
-                    selected={targetRoleId === ''}
-                    onClick={() => {
-                      setTargetRoleId('');
-                      setRoleMenuOpen(false);
-                    }}
-                  />
-                  {allRoles.map((r) => (
+                  <div onMouseEnter={() => { clearHoverTimer(); setHoveredTeamId(null); }}>
                     <AgentOption
-                      key={r.id}
-                      label={r.name}
-                      sub={
-                        r.read_only
-                          ? `Read-only · ${r.tools.length} tools`
-                          : `${r.tools.length} tools`
-                      }
-                      color={roleColor(r.id)}
-                      readOnly={r.read_only}
-                      selected={targetRoleId === r.id}
+                      label="Auto"
+                      sub="Orchestrator picks the best agent"
+                      color="var(--emerald)"
+                      selected={targetRoleId === ''}
                       onClick={() => {
-                        setTargetRoleId(r.id);
+                        setTargetRoleId('');
                         setRoleMenuOpen(false);
+                        setHoveredTeamId(null);
                       }}
                     />
-                  ))}
+                  </div>
+
+                  {visibleTeams.length > 0 && (
+                    <>
+                      <div className="h-px bg-[var(--border-subtle)] my-1" />
+                      <div className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        Teams
+                      </div>
+                    </>
+                  )}
+
+                  {visibleTeams.map((team, idx) => {
+                    const isHovered = hoveredTeamId === team.id;
+                    const selectedInTeam = team.roles.find((r) => r.id === targetRoleId);
+                    const leadColor = roleColor(team.default_lead || team.roles[0]?.id);
+                    const alignTop = idx < Math.ceil(visibleTeams.length / 2);
+
+                    return (
+                      <div
+                        key={team.id}
+                        className="relative"
+                        onMouseEnter={() => openTeamSubmenu(team.id)}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setHoveredTeamId((cur) => (cur === team.id ? null : team.id))
+                          }
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
+                            isHovered || selectedInTeam
+                              ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
+                              : 'text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{
+                                backgroundColor: selectedInTeam
+                                  ? roleColor(selectedInTeam.id)
+                                  : leadColor,
+                              }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-[12.5px] font-medium truncate">
+                                {team.name}
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                {selectedInTeam
+                                  ? `${team.roles.length} agents · ${selectedInTeam.name}`
+                                  : `${team.roles.length} ${team.roles.length === 1 ? 'agent' : 'agents'}`}
+                              </div>
+                            </div>
+                          </div>
+                          {submenuSide === 'left' ? (
+                            <ChevronLeft
+                              className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+                                isHovered
+                                  ? 'text-[var(--text-primary)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            />
+                          ) : (
+                            <ChevronRight
+                              className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+                                isHovered
+                                  ? 'text-[var(--text-primary)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            />
+                          )}
+                        </button>
+
+                        {/* Side popup with roles in this team (padding acts as seamless hover bridge) */}
+                        {isHovered && (
+                          <div
+                            onMouseEnter={() => openTeamSubmenu(team.id)}
+                            className={`absolute z-50 ${
+                              submenuSide === 'right'
+                                ? 'left-full pl-1.5'
+                                : 'right-full pr-1.5'
+                            } ${alignTop ? 'top-[-6px]' : 'bottom-[-6px]'}`}
+                          >
+                            <div
+                              className="w-64 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] p-1.5 space-y-0.5 animate-in"
+                              style={{ boxShadow: 'var(--shadow-float)' }}
+                            >
+                              <div className="flex items-center justify-between px-2.5 pt-1 pb-1 border-b border-[var(--border-subtle)] mb-1">
+                                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
+                                  {team.name}
+                                </span>
+                                <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                                  {team.roles.length}
+                                </span>
+                              </div>
+                              {team.roles.map((r) => (
+                                <AgentOption
+                                  key={r.id}
+                                  label={r.name}
+                                  sub={
+                                    r.read_only
+                                      ? `Read-only · ${r.tools.length} tools`
+                                      : `${r.tools.length} tools`
+                                  }
+                                  badge={r.id === team.default_lead ? 'Lead' : undefined}
+                                  color={roleColor(r.id)}
+                                  readOnly={r.read_only}
+                                  selected={targetRoleId === r.id}
+                                  onClick={() => {
+                                    setTargetRoleId(r.id);
+                                    setRoleMenuOpen(false);
+                                    setHoveredTeamId(null);
+                                  }}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -942,11 +1102,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {/* 03: VIEW BAR — Role Scope Lens (shown during active conversations or when scoped to a role) */}
       {(!isEmpty || viewRoleId !== '') && (
         <div className="h-10 shrink-0 px-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] select-none">
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 overflow-x-auto min-w-0">
             <button
               type="button"
               onClick={() => onSelectRoleView('')}
-              className={`px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+              className={`shrink-0 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
                 viewRoleId === ''
                   ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -961,7 +1121,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   key={r.id}
                   type="button"
                   onClick={() => onSelectRoleView(r.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
                     active
                       ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
@@ -991,7 +1151,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         <div className="flex-1 flex flex-col items-center justify-center px-6 pb-16 overflow-y-auto">
           <div className="w-full max-w-[640px] flex flex-col items-center space-y-5 animate-in">
             <div className="flex flex-col items-center space-y-2.5 text-center">
-              <MobiusMascot className="w-8 h-[22px]" interactive />
+              <MobiusMascot className="w-11 h-11" interactive />
               <h1 className="font-display text-[22px] font-semibold text-[var(--text-primary)]">
                 {activeRole ? activeRole.name : folderName}
               </h1>
@@ -1054,9 +1214,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               if (!el) return;
               setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 90);
             }}
-            className="flex-1 overflow-y-auto px-6 py-6"
+            className="flex-1 overflow-y-auto px-6 py-7"
           >
-            <div className="max-w-[740px] mx-auto space-y-6">
+            <div className="max-w-[760px] mx-auto space-y-7">
               {segments.map((seg, idx) =>
                 seg.kind === 'steps' ? (
                   <StepsDisclosure
@@ -1133,9 +1293,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
 
               {streamingText && (
-                <div className="flex items-start gap-3 animate-in">
+                <div className="flex items-start gap-3.5 animate-in">
                   <div
-                    className="w-5 h-5 rounded flex items-center justify-center text-[9.5px] font-mono font-bold shrink-0 mt-0.5"
+                    className="w-6 h-6 rounded-md flex items-center justify-center text-[10px] font-mono font-bold shrink-0 mt-0.5"
                     style={{
                       backgroundColor: roleSoftBg(runningRole?.id || activeRole?.id),
                       color: roleColor(runningRole?.id || activeRole?.id),
@@ -1143,9 +1303,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   >
                     {roleInitials(runningRole?.name || activeRole?.name || 'Mobius')}
                   </div>
-                  <div className="flex-1 min-w-0 space-y-1">
+                  <div className="flex-1 min-w-0 space-y-2">
                     <div
-                      className="text-[12px] font-semibold"
+                      className="text-[12.5px] font-semibold"
                       style={{ color: roleColor(runningRole?.id || activeRole?.id) }}
                     >
                       {runningRole?.name || activeRole?.name || 'Mobius'}
@@ -1219,11 +1379,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 const AgentOption: React.FC<{
   label: string;
   sub: string;
+  badge?: string;
   color: string;
   readOnly?: boolean;
   selected: boolean;
   onClick: () => void;
-}> = ({ label, sub, color, readOnly, selected, onClick }) => (
+}> = ({ label, sub, badge, color, readOnly, selected, onClick }) => (
   <button
     type="button"
     onClick={onClick}
@@ -1236,8 +1397,13 @@ const AgentOption: React.FC<{
     <div className="flex items-center gap-2.5 min-w-0">
       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
       <div className="min-w-0">
-        <div className="text-[12.5px] font-medium flex items-center gap-1 truncate">
-          <span>{label}</span>
+        <div className="text-[12.5px] font-medium flex items-center gap-1.5 truncate">
+          <span className="truncate">{label}</span>
+          {badge && (
+            <span className="px-1.5 py-[1px] rounded text-[9.5px] font-medium uppercase tracking-wide bg-[var(--bg-surface-2)] text-[var(--text-muted)] border border-[var(--border-subtle)] shrink-0">
+              {badge}
+            </span>
+          )}
           {readOnly && <Lock className="w-2.5 h-2.5 text-[var(--text-muted)] shrink-0" />}
         </div>
         <div className="text-[11px] text-[var(--text-muted)] truncate">{sub}</div>
@@ -1395,11 +1561,11 @@ const MessageRow: React.FC<{
 
   if (item.kind === 'user') {
     return (
-      <div className="group relative rounded-xl px-4 py-3 bg-[var(--bg-surface-2)] border border-[var(--border-subtle)]">
-        <div className="text-[14px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words pr-16">
+      <div className="group relative rounded-xl px-4.5 py-3.5 bg-[var(--bg-surface)] border border-[var(--border-strong)]/70">
+        <div className="text-[14.5px] leading-[1.68] text-[var(--text-strong)] whitespace-pre-wrap break-words pr-16">
           {item.text}
         </div>
-        <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 absolute top-2.5 right-2.5 flex items-center gap-0.5 transition-opacity bg-[var(--bg-surface-2)]">
+        <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 absolute top-2.5 right-2.5 flex items-center gap-0.5 transition-opacity bg-[var(--bg-surface)] rounded-md">
           <button
             type="button"
             onClick={() => onReusePrompt(item.text)}
@@ -1431,17 +1597,17 @@ const MessageRow: React.FC<{
   const soft = roleSoftBg(item.role_id || item.speaker);
 
   return (
-    <div className="group flex items-start gap-3">
+    <div className="group flex items-start gap-3.5">
       <div
-        className="w-5 h-5 rounded flex items-center justify-center text-[9.5px] font-mono font-bold shrink-0 mt-0.5"
+        className="w-6 h-6 rounded-md flex items-center justify-center text-[10px] font-mono font-bold shrink-0 mt-0.5"
         style={{ backgroundColor: soft, color }}
       >
         {roleInitials(item.speaker || 'Mobius')}
       </div>
 
-      <div className="flex-1 min-w-0 space-y-1">
+      <div className="flex-1 min-w-0 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[12px] font-semibold capitalize" style={{ color }}>
+          <span className="text-[12.5px] font-semibold capitalize" style={{ color }}>
             {item.speaker || 'Mobius'}
           </span>
 

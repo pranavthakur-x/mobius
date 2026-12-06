@@ -9,6 +9,9 @@ import (
 	"mobius/pkg/workbench"
 )
 
+// Version is overridden at build time via -ldflags "-X main.Version=vX.Y.Z".
+var Version = "v0.2.0"
+
 // App binds Mobius's native multi-agent workbench service to the Wails UI.
 type App struct {
 	ctx     context.Context
@@ -23,7 +26,7 @@ func NewApp(workDir string) *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
-	booted, err := workbench.OpenForWorkDir(ctx, a.workDir, "v0.1.0")
+	booted, err := workbench.OpenForWorkDir(ctx, a.workDir, Version)
 	if err != nil {
 		runtime.LogErrorf(ctx, "failed to boot mobius workbench: %v", err)
 		return

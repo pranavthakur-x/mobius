@@ -5,8 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 
 	"mobius/internal/uiserver"
@@ -17,6 +19,7 @@ func runUIServer(args []string) {
 	fs := flag.NewFlagSet("ui", flag.ExitOnError)
 	port := fs.Int("port", 7777, "localhost port for Mobius Workbench UI server")
 	staticDir := fs.String("static", "", "path to built React frontend dist directory")
+	openBrowser := fs.Bool("open", false, "open the Workbench UI in your default browser")
 	_ = fs.Parse(args)
 
 	workDir := "."
@@ -61,9 +64,25 @@ func runUIServer(args []string) {
 	}
 
 	fmt.Printf("Mobius Workbench UI listening on %s\n", url)
+	if *openBrowser {
+		openURL(url)
+	}
 	if !booted.RuntimeReady {
 		fmt.Println("Note: No LLM API key detected in environment — set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY (or use Models & APIs) to dispatch live agents.")
 	}
 	fmt.Println("Press Ctrl+C to stop.")
 	<-ctx.Done()
+}
+
+func openURL(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	_ = cmd.Start()
 }

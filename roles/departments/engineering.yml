@@ -2,5 +2,7 @@ id: engineering
 name: Engineering
 roles:
   - software_engineer
+  - architect
   - code_review
+  - refactor_engineer
 default_lead: software_engineer

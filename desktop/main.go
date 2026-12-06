@@ -17,6 +17,9 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed appicon.png
+var appIcon []byte
+
 func init() {
 	// Work around WebKitGTK 2.42+ DMABUF/GBM permission errors on NVIDIA Linux GPUs.
 	if runtime.GOOS == "linux" && os.Getenv("WEBKIT_DISABLE_DMABUF_RENDERER") == "" {
@@ -41,7 +44,7 @@ func main() {
 		Height:           900,
 		MinWidth:         1024,
 		MinHeight:        680,
-		BackgroundColour: &options.RGBA{R: 8, G: 9, B: 10, A: 255},
+		BackgroundColour: &options.RGBA{R: 0, G: 0, B: 0, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -54,8 +57,15 @@ func main() {
 			TitleBar:             mac.TitleBarHiddenInset(),
 			Appearance:           mac.NSAppearanceNameDarkAqua,
 			WebviewIsTransparent: false,
+			About: &mac.AboutInfo{
+				Title:   "Mobius",
+				Message: "Multi-agent AI coding workbench",
+				Icon:    appIcon,
+			},
 		},
 		Linux: &linux.Options{
+			Icon:                appIcon,
+			ProgramName:         "mobius-desktop",
 			WindowIsTranslucent: false,
 		},
 	})

@@ -51,60 +51,88 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ text, onOpenAr
   const artifactRefs = Array.from(new Set(text.match(ARTIFACT_RE) ?? []));
 
   return (
-    <div className="text-[14px] leading-[1.72] text-[var(--text-primary)] space-y-2.5 break-words">
+    <div className="text-[14.5px] leading-[1.78] text-[var(--text-primary)] space-y-4 break-words">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
           h1: ({ children }) => (
-            <h1 className="font-display text-[18px] font-semibold tracking-[-0.025em] mt-4 mb-1.5">
+            <h1 className="font-display text-[19px] font-semibold tracking-[-0.02em] text-[var(--text-strong)] mt-6 mb-2.5 first:mt-0 pb-1.5 border-b border-[var(--border-subtle)] leading-[1.35]">
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="font-display text-[15.5px] font-semibold tracking-[-0.02em] mt-3.5 mb-1">
+            <h2 className="font-display text-[16.5px] font-semibold tracking-[-0.015em] text-[var(--text-strong)] mt-5 mb-2 first:mt-0 leading-[1.4]">
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="font-display text-[14px] font-semibold mt-3 mb-1">{children}</h3>
+            <h3 className="font-display text-[14.5px] font-semibold text-[var(--text-strong)] mt-4 mb-1.5 first:mt-0 leading-[1.45]">
+              {children}
+            </h3>
           ),
-          p: ({ children }) => <p className="leading-[1.72]">{children}</p>,
-          ul: ({ children }) => <ul className="list-disc pl-5 space-y-1">{children}</ul>,
-          ol: ({ children }) => <ol className="list-decimal pl-5 space-y-1">{children}</ol>,
-          li: ({ children }) => <li className="leading-[1.65]">{children}</li>,
+          h4: ({ children }) => (
+            <h4 className="text-[13.5px] font-semibold uppercase tracking-[0.03em] text-[var(--text-secondary)] mt-4 mb-1.5 first:mt-0">
+              {children}
+            </h4>
+          ),
+          p: ({ children }) => <p className="leading-[1.78] text-[var(--text-primary)]">{children}</p>,
+          strong: ({ children }) => (
+            <strong className="font-semibold text-[var(--text-strong)]">{children}</strong>
+          ),
+          em: ({ children }) => <em className="italic text-[var(--text-primary)]">{children}</em>,
+          ul: ({ children }) => (
+            <ul className="list-disc pl-6 space-y-2 my-3 [&_ul]:my-1.5 [&_ol]:my-1.5 marker:text-[var(--text-muted)]">
+              {children}
+            </ul>
+          ),
+          ol: ({ children }) => (
+            <ol className="list-decimal pl-6 space-y-2 my-3 [&_ul]:my-1.5 [&_ol]:my-1.5 marker:text-[var(--text-muted)] marker:font-mono marker:text-[12.5px]">
+              {children}
+            </ol>
+          ),
+          li: ({ children }) => (
+            <li className="leading-[1.72] pl-1 text-[var(--text-primary)]">{children}</li>
+          ),
           blockquote: ({ children }) => (
-            <blockquote className="border-l-2 border-[var(--accent)] pl-3.5 py-1 text-[var(--text-secondary)] italic bg-[var(--bg-surface-2)] rounded-r-lg">
+            <blockquote className="border-l-2 border-[var(--accent)] pl-4 pr-3.5 py-2.5 my-3.5 text-[var(--text-secondary)] bg-[var(--bg-surface)]/75 rounded-r-lg space-y-2">
               {children}
             </blockquote>
           ),
-          hr: () => <hr className="border-[var(--border-subtle)] my-4" />,
+          hr: () => <hr className="border-[var(--border-subtle)] my-5" />,
           a: ({ href, children }) => (
             <a
               href={href}
               target="_blank"
               rel="noreferrer"
-              className="text-[var(--accent)] hover:underline underline-offset-2 font-medium"
+              className="text-[var(--accent)] hover:text-[var(--accent-hover)] hover:underline underline-offset-3 decoration-[var(--accent-border)] font-medium transition-colors"
             >
               {children}
             </a>
           ),
           table: ({ children }) => (
-            <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] my-2.5 bg-[var(--bg-surface)]">
-              <table className="w-full text-left text-[12.5px] border-collapse">{children}</table>
+            <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] my-4 bg-[var(--bg-surface)]">
+              <table className="w-full text-left text-[13px] leading-[1.6] border-collapse [&_tbody_tr:last-child_td]:border-b-0">
+                {children}
+              </table>
             </div>
           ),
           thead: ({ children }) => (
-            <thead className="bg-[var(--bg-code-header)] text-[var(--text-secondary)] text-[11px] uppercase tracking-wider">
+            <thead className="bg-[var(--bg-code-header)] text-[var(--text-secondary)] text-[11px] uppercase tracking-[0.04em]">
               {children}
             </thead>
           ),
+          tr: ({ children }) => (
+            <tr className="hover:bg-[var(--bg-hover)] transition-colors">{children}</tr>
+          ),
           th: ({ children }) => (
-            <th className="px-3.5 py-2 border-b border-[var(--border-subtle)] font-semibold">
+            <th className="px-4 py-2.5 border-b border-[var(--border-subtle)] font-semibold text-[var(--text-strong)]">
               {children}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3.5 py-2 border-b border-[var(--border-subtle)]">{children}</td>
+            <td className="px-4 py-2.5 border-b border-[var(--border-subtle)] text-[var(--text-primary)] align-top">
+              {children}
+            </td>
           ),
           code: ({ className, children, ...props }) => {
             const match = /language-(\w+)/.exec(className || '');
@@ -113,7 +141,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ text, onOpenAr
             if (!isBlock) {
               return (
                 <code
-                  className="px-1.5 py-0.5 rounded-md bg-[var(--bg-code)] border border-[var(--border-subtle)] font-mono text-[12px] text-[var(--accent)]"
+                  className="px-1.5 py-[1.5px] mx-[1px] rounded-[5px] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] font-mono text-[12.5px] text-[var(--text-code-inline)]"
                   {...props}
                 >
                   {children}
@@ -129,7 +157,7 @@ export const MarkdownContent: React.FC<MarkdownContentProps> = ({ text, onOpenAr
       </ReactMarkdown>
 
       {artifactRefs.length > 0 && onOpenArtifact && (
-        <div className="flex flex-wrap gap-1.5 pt-1">
+        <div className="flex flex-wrap gap-2 pt-2">
           {artifactRefs.map((ref) => (
             <button
               key={ref}
@@ -174,8 +202,8 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
   };
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden bg-[var(--bg-code)] border border-[var(--border-subtle)]">
-      <div className="flex items-center justify-between px-3.5 py-2 bg-[var(--bg-code-header)] border-b border-[var(--border-subtle)]">
+    <div className="my-4 rounded-xl overflow-hidden bg-[var(--bg-code)] border border-[var(--border-subtle)]">
+      <div className="flex items-center justify-between px-4 py-2 bg-[var(--bg-code-header)] border-b border-[var(--border-subtle)]">
         <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)]">
           <span className="font-semibold text-[var(--text-secondary)]">
             {language || 'code'}
@@ -204,7 +232,7 @@ const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, cod
           )}
         </button>
       </div>
-      <pre className="p-4 overflow-x-auto text-[12.5px] leading-[1.65] font-mono text-[var(--text-primary)]">
+      <pre className="p-4 overflow-x-auto text-[13px] leading-[1.7] font-mono text-[var(--text-primary)]">
         {highlightedHTML ? (
           <code dangerouslySetInnerHTML={{ __html: highlightedHTML }} />
         ) : (

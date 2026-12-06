@@ -935,6 +935,10 @@ func TestCustomizationsRolesTeamsRulesPrompts(t *testing.T) {
 	if !strings.Contains(svc.enabledRulesContext(), "Always run go test -race") {
 		t.Fatalf("expected enabled rule in enabledRulesContext()")
 	}
+	initialPromptCount := len(svc.GetCustomizations().Prompts)
+	if initialPromptCount != len(DefaultStarterPrompts()) {
+		t.Fatalf("expected %d seeded starter prompts, got %d", len(DefaultStarterPrompts()), initialPromptCount)
+	}
 	prm, err := svc.SavePrompt(PromptInput{
 		Title:   "Deep Audit",
 		Content: "Audit every file for races",
@@ -944,11 +948,14 @@ func TestCustomizationsRolesTeamsRulesPrompts(t *testing.T) {
 		t.Fatalf("SavePrompt: prm=%+v err=%v", prm, err)
 	}
 	st := svc.GetCustomizations()
-	if len(st.Rules) != 1 || len(st.Prompts) != 1 || len(st.AvailableTools) != 6 {
+	if len(st.Rules) != 1 || len(st.Prompts) != initialPromptCount+1 || len(st.AvailableTools) != 6 {
 		t.Fatalf("unexpected GetCustomizations: %+v", st)
 	}
 	_ = svc.DeleteRule(rule.ID)
 	_ = svc.DeletePrompt(prm.ID)
+	if got := len(svc.GetCustomizations().Prompts); got != initialPromptCount {
+		t.Fatalf("expected %d prompts after delete, got %d", initialPromptCount, got)
+	}
 	_ = svc.DeleteTeam(context.Background(), "security")
 	_ = svc.DeleteRole(context.Background(), "sec_auditor")
 	if _, ok := store.Role("sec_auditor"); ok {

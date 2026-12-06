@@ -21,6 +21,7 @@ import (
 type customizationsFile struct {
 	Rules          []CustomRule                 `json:"rules"`
 	Prompts        []SavedPrompt                `json:"prompts"`
+	PromptsSeeded  bool                         `json:"prompts_seeded,omitempty"`
 	SensorsByDir   map[string][]WorkspaceSensor `json:"sensors_by_dir,omitempty"`
 	MaxSteps       int                          `json:"max_steps,omitempty"`
 	TimeoutSeconds int                          `json:"timeout_seconds,omitempty"`
@@ -60,14 +61,11 @@ func loadCustomizationsFile(path string) customizationsFile {
 		Prompts:      []SavedPrompt{},
 		SensorsByDir: map[string][]WorkspaceSensor{},
 	}
-	if strings.TrimSpace(path) == "" {
-		return out
+	if strings.TrimSpace(path) != "" {
+		if data, err := os.ReadFile(path); err == nil {
+			_ = json.Unmarshal(data, &out)
+		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return out
-	}
-	_ = json.Unmarshal(data, &out)
 	if out.Rules == nil {
 		out.Rules = []CustomRule{}
 	}
@@ -76,6 +74,13 @@ func loadCustomizationsFile(path string) customizationsFile {
 	}
 	if out.SensorsByDir == nil {
 		out.SensorsByDir = map[string][]WorkspaceSensor{}
+	}
+	if !out.PromptsSeeded && len(out.Prompts) == 0 {
+		out.Prompts = DefaultStarterPrompts()
+		out.PromptsSeeded = true
+		if strings.TrimSpace(path) != "" {
+			_ = saveCustomizationsFile(path, out)
+		}
 	}
 	return out
 }

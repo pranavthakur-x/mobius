@@ -1,0 +1,6 @@
+id: quality
+name: Quality & Security
+roles:
+  - security_auditor
+  - test_engineer
+default_lead: security_auditor

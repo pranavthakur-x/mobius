@@ -14,7 +14,7 @@ GOMOD=$(GOCMD) mod
 GOFMT=gofmt
 GOVET=$(GOCMD) vet
 
-.PHONY: all build run ui-install ui-build ui-run desktop-dev desktop-build test test-race test-coverage fmt vet lint clean tidy help
+.PHONY: all build build-with-ui run ui-install ui-build ui-run desktop-dev desktop-build desktop-install test test-race test-coverage fmt vet lint clean tidy help
 
 all: fmt vet lint test build
 
@@ -24,6 +24,15 @@ build:
 	@echo "==> Building $(BUILD_DIR)/$(BINARY_NAME)..."
 	$(GOBUILD) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)
 	@echo "==> Build complete: $(BUILD_DIR)/$(BINARY_NAME)"
+
+## build-with-ui: Build standalone mobius binary with embedded React Workbench UI
+build-with-ui: ui-build
+	@mkdir -p $(BUILD_DIR)
+	@rm -rf internal/uiserver/dist
+	@cp -R desktop/frontend/dist internal/uiserver/dist
+	@echo "==> Building standalone $(BUILD_DIR)/$(BINARY_NAME) with embedded UI..."
+	@$(GOBUILD) -tags embed_ui -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR); status=$$?; rm -rf internal/uiserver/dist; exit $$status
+	@echo "==> Standalone build complete: $(BUILD_DIR)/$(BINARY_NAME)"
 
 ## run: Run Mobius interactive REPL
 run:
@@ -50,7 +59,30 @@ desktop-dev:
 
 ## desktop-build: Build native Wails desktop application binary
 desktop-build:
+	@mkdir -p desktop/build
+	@cp assets/icon.png desktop/build/appicon.png
+	@cp assets/icon.png desktop/appicon.png
 	@cd desktop && $(WAILS_BIN) build $(WAILS_TAGS)
+
+## desktop-install: Install Mobius desktop app + icon into user Applications menu (Linux)
+desktop-install: desktop-build
+	@mkdir -p "$(HOME)/.local/bin" "$(HOME)/.local/share/applications" "$(HOME)/.local/share/icons/hicolor/1024x1024/apps"
+	@install -m 0755 desktop/build/bin/mobius-desktop "$(HOME)/.local/bin/mobius-desktop"
+	@install -m 0644 assets/icon.png "$(HOME)/.local/share/icons/hicolor/1024x1024/apps/mobius-desktop.png"
+	@printf '%s\n' \
+		'[Desktop Entry]' \
+		'Name=Mobius' \
+		'Comment=Multi-agent AI coding workbench' \
+		'Exec=$(HOME)/.local/bin/mobius-desktop %f' \
+		'Icon=$(HOME)/.local/share/icons/hicolor/1024x1024/apps/mobius-desktop.png' \
+		'Type=Application' \
+		'Categories=Development;IDE;' \
+		'StartupWMClass=mobius-desktop' \
+		'Terminal=false' \
+		> "$(HOME)/.local/share/applications/mobius-desktop.desktop"
+	@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$(HOME)/.local/share/applications" || true
+	@command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -f -t "$(HOME)/.local/share/icons/hicolor" 2>/dev/null || true
+	@echo "==> Installed Mobius app into Applications menu ($(HOME)/.local/share/applications/mobius-desktop.desktop)"
 
 ## test: Run unit test suite
 test:

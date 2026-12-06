@@ -1,0 +1,6 @@
+id: frontend
+name: Frontend & Design
+roles:
+  - frontend_engineer
+  - accessibility_auditor
+default_lead: frontend_engineer

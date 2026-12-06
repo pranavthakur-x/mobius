@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
 	"mobius/internal/redact"
@@ -53,9 +52,9 @@ func RunWorkspaceCommand(ctx context.Context, workDir, command string) (Terminal
 	runCtx, cancel := context.WithTimeout(ctx, terminalTimeout)
 	defer cancel()
 
-	cmd := exec.Command("sh", "-c", command)
+	cmd := shellCommand(command)
 	cmd.Dir = workDir
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 
 	out := &limitedBuffer{limit: maxTerminalBytes}
 	cmd.Stdout = out
@@ -75,9 +74,7 @@ func RunWorkspaceCommand(ctx context.Context, workDir, command string) (Terminal
 	select {
 	case waitErr = <-done:
 	case <-runCtx.Done():
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
+		killProcessTree(cmd)
 		<-done
 		waitErr = runCtx.Err()
 	}

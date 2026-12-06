@@ -22,7 +22,7 @@ func TestShippedEngineeringCatalog(t *testing.T) {
 	if dept.Name != "Engineering" || dept.DefaultLead != "software_engineer" {
 		t.Fatalf("department = %+v", dept)
 	}
-	if strings.Join(dept.Roles, ",") != "software_engineer,code_review" {
+	if strings.Join(dept.Roles, ",") != "software_engineer,architect,code_review,refactor_engineer" {
 		t.Fatalf("role order = %v", dept.Roles)
 	}
 

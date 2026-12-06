@@ -170,21 +170,52 @@ mobius/
 
 ## Quick start
 
-### Prerequisites
+### Install (Prebuilt Binary or Desktop Installer — Recommended)
 
-- **Go 1.25+** (see `go.mod`; CI uses Go 1.25 with `GOTOOLCHAIN=local`)
-- An LLM API key for a hosted provider, or a local OpenAI-compatible endpoint such as Ollama
-
-### Build and run
+**macOS / Linux CLI + Embedded Web UI (one-line installer):**
 
 ```bash
-git clone https://github.com/pranavthakur0-0/mobius.git
-cd mobius
-make build
-./bin/mobius
+curl -fsSL https://raw.githubusercontent.com/pranavthakur-x/mobius/main/scripts/install.sh | sh
 ```
 
-On first launch, choose **Connect API** from the footer menu and enter an endpoint URL, key, and model. The endpoint metadata is saved under `~/.config/mobius/`; the key itself is saved in the system keyring.
+**Windows CLI + Embedded Web UI (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/pranavthakur-x/mobius/main/scripts/install.ps1 | iex
+```
+
+**Native Desktop App Installers** (download directly from [GitHub Releases](https://github.com/pranavthakur-x/mobius/releases)):
+
+| Platform | Installer | Portable |
+|---|---|---|
+| **Windows (x64)** | `Mobius-Setup-<version>-windows-amd64.exe` | `mobius-desktop_<version>_windows_amd64.zip` |
+| **macOS (Apple Silicon & Intel)** | `Mobius-<version>-macos-universal.dmg` | `mobius-desktop_<version>_darwin_universal.zip` |
+| **Linux (Ubuntu/Debian x64)** | `mobius-desktop_<version>_amd64.deb` | `mobius-desktop_<version>_linux_amd64.tar.gz` |
+
+Once installed, run Mobius in any project directory:
+
+```bash
+mobius                # Interactive terminal UI (TUI)
+mobius ui --open      # Local Workbench Web UI (http://127.0.0.1:7777)
+```
+
+### Build from source
+
+#### Prerequisites
+
+- **Go 1.25+** (see `go.mod`; CI uses Go 1.25 with `GOTOOLCHAIN=local`)
+- **Node.js 20+** (only needed to build the Workbench UI / Desktop App)
+- An LLM API key for a hosted provider, or a local OpenAI-compatible endpoint such as Ollama
+
+```bash
+git clone https://github.com/pranavthakur-x/mobius.git
+cd mobius
+make build            # CLI + TUI only -> ./bin/mobius
+make build-with-ui    # Standalone CLI + embedded Workbench UI -> ./bin/mobius
+make desktop-build    # Native Wails Desktop App -> ./desktop/build/bin/mobius-desktop
+```
+
+On first launch, choose **Connect API** (in the TUI footer menu or Workbench **Models & APIs**) and enter an endpoint URL, key, and model. Endpoint metadata is saved under `~/.config/mobius/`; the key itself is saved in the system keyring.
 
 Alternatively, copy `.env.example` to `.env` and set the environment variable referenced by a provider in `config/model_config.toml`.
 

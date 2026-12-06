@@ -1,0 +1,6 @@
+id: devops
+name: DevOps & Release
+roles:
+  - devops_engineer
+  - release_manager
+default_lead: devops_engineer

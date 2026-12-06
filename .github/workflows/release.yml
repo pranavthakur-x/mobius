@@ -9,8 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build & Release
+  build-cli:
+    name: Build CLI (with embedded Workbench UI)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -19,15 +19,30 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25'
+          go-version: '1.26'
           cache: true
 
-      - name: Build Matrix
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/frontend/package-lock.json
+
+      - name: Build Workbench Frontend
+        working-directory: desktop/frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build CLI Matrix
         run: |
           mkdir -p dist
+          rm -rf internal/uiserver/dist
+          cp -R desktop/frontend/dist internal/uiserver/dist
           TAG_NAME="${GITHUB_REF_NAME}"
           VERSION="${TAG_NAME#v}"
-          
+
           PLATFORMS=(
             "linux/amd64"
             "linux/arm64"
@@ -35,7 +50,7 @@ jobs:
             "darwin/arm64"
             "windows/amd64"
           )
-          
+
           for PLATFORM in "${PLATFORMS[@]}"; do
             OS="${PLATFORM%/*}"
             ARCH="${PLATFORM#*/}"
@@ -44,19 +59,19 @@ jobs:
             if [ "$OS" = "windows" ]; then
               EXT=".exe"
             fi
-            
+
             OUTPUT_BIN="dist/mobius-${OS}-${ARCH}${EXT}"
-            echo "Building for ${OS}/${ARCH}..."
+            echo "Building CLI + embedded UI for ${OS}/${ARCH}..."
             GOOS=$OS GOARCH=$ARCH CGO_ENABLED=0 go build \
+              -tags embed_ui \
               -ldflags="-s -w -X main.Version=${TAG_NAME}" \
               -o "${OUTPUT_BIN}" ./cmd/mobius
-              
-            # Package into tarball / zip
+
             ARCHIVE_DIR="dist/mobius_${VERSION}_${OS}_${ARCH}"
             mkdir -p "${ARCHIVE_DIR}"
             cp "${OUTPUT_BIN}" "${ARCHIVE_DIR}/${BIN_NAME}${EXT}"
             cp README.md LICENSE "${ARCHIVE_DIR}/" 2>/dev/null || true
-            
+
             if [ "$OS" = "windows" ]; then
               (cd dist && zip -r "mobius_${VERSION}_${OS}_${ARCH}.zip" "mobius_${VERSION}_${OS}_${ARCH}")
             else
@@ -64,16 +79,167 @@ jobs:
             fi
             rm -rf "${ARCHIVE_DIR}" "${OUTPUT_BIN}"
           done
-          
-          # Generate SHA256 checksums
-          cd dist
-          sha256sum mobius_* > checksums.txt
-          cd ..
+
+      - name: Upload CLI Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-artifacts
+          path: dist/mobius_*
+
+  build-desktop:
+    name: Build Desktop Installer (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-latest
+            platform: linux/amd64
+          - name: darwin-universal
+            os: macos-latest
+            platform: darwin/universal
+          - name: windows-amd64
+            os: windows-latest
+            platform: windows/amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop/frontend/package-lock.json
+
+      - name: Install Linux Dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config dpkg-dev
+
+      - name: Install NSIS (Windows Setup Installer)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install nsis -y
+          echo "C:\Program Files (x86)\NSIS" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Prepare App Icon
+        shell: bash
+        run: |
+          mkdir -p desktop/build
+          cp assets/icon.png desktop/build/appicon.png
+          cp assets/icon.png desktop/appicon.png
+
+      - name: Build Wails Desktop App
+        working-directory: desktop
+        shell: bash
+        run: |
+          export PATH="$(go env GOPATH)/bin:/c/Program Files (x86)/NSIS:/c/Program Files/NSIS:${PATH}"
+          LDFLAGS="-s -w -X main.Version=${GITHUB_REF_NAME}"
+          if [ "${RUNNER_OS}" = "Linux" ]; then
+            wails build -platform "${{ matrix.platform }}" -tags webkit2_41 -ldflags "${LDFLAGS}"
+          elif [ "${RUNNER_OS}" = "Windows" ]; then
+            wails build -platform "${{ matrix.platform }}" -nsis -ldflags "${LDFLAGS}"
+          else
+            wails build -platform "${{ matrix.platform }}" -ldflags "${LDFLAGS}"
+          fi
+
+      - name: Package Desktop Installers
+        shell: bash
+        run: |
+          mkdir -p dist-desktop
+          TAG_NAME="${GITHUB_REF_NAME}"
+          VERSION="${TAG_NAME#v}"
+
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            APP_BUNDLE="$(ls -d desktop/build/bin/*.app | head -n 1)"
+            APP_NAME="$(basename "${APP_BUNDLE}")"
+            STAGE="$(mktemp -d)"
+            cp -R "${APP_BUNDLE}" "${STAGE}/Mobius.app"
+            ln -s /Applications "${STAGE}/Applications"
+            hdiutil create -volname "Mobius ${VERSION}" -srcfolder "${STAGE}" -ov -format UDZO "dist-desktop/Mobius-${VERSION}-macos-universal.dmg"
+            rm -rf "${STAGE}"
+            (cd desktop/build/bin && zip -r "../../../dist-desktop/mobius-desktop_${VERSION}_darwin_universal.zip" "${APP_NAME}")
+
+          elif [ "${RUNNER_OS}" = "Windows" ]; then
+            # NSIS Setup wizard (.exe)
+            INSTALLER="$(ls desktop/build/bin/*-installer.exe | head -n 1)"
+            if [ -n "${INSTALLER}" ] && [ -f "${INSTALLER}" ]; then
+              cp "${INSTALLER}" "dist-desktop/Mobius-Setup-${VERSION}-windows-amd64.exe"
+            fi
+            # Portable .exe zip
+            (cd desktop/build/bin && 7z a "../../../dist-desktop/mobius-desktop_${VERSION}_windows_amd64.zip" "mobius-desktop.exe")
+
+          else
+            # Debian/Ubuntu .deb package
+            DEB_VER="$(echo "${VERSION}" | sed 's/[^0-9A-Za-z.+~-]/./g')"
+            PKG_ROOT="$(mktemp -d)/mobius-desktop_${DEB_VER}_amd64"
+            mkdir -p "${PKG_ROOT}/DEBIAN" "${PKG_ROOT}/usr/bin" "${PKG_ROOT}/usr/share/applications" "${PKG_ROOT}/usr/share/icons/hicolor/1024x1024/apps"
+            install -m 0755 desktop/build/bin/mobius-desktop "${PKG_ROOT}/usr/bin/mobius-desktop"
+            install -m 0644 assets/icon.png "${PKG_ROOT}/usr/share/icons/hicolor/1024x1024/apps/mobius-desktop.png"
+            cat > "${PKG_ROOT}/usr/share/applications/mobius-desktop.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Name=Mobius
+          Comment=Multi-agent AI coding workbench
+          Exec=/usr/bin/mobius-desktop %f
+          Icon=mobius-desktop
+          Type=Application
+          Categories=Development;IDE;
+          StartupWMClass=mobius-desktop
+          Terminal=false
+          DESKTOP
+            cat > "${PKG_ROOT}/DEBIAN/control" <<CONTROL
+          Package: mobius-desktop
+          Version: ${DEB_VER}
+          Section: devel
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libwebkit2gtk-4.1-0
+          Maintainer: Mobius <https://github.com/pranavthakur-x/mobius>
+          Description: Mobius Desktop Workbench
+           Multi-agent AI coding workbench built in Go and React.
+          CONTROL
+            dpkg-deb --build "${PKG_ROOT}" "dist-desktop/mobius-desktop_${VERSION}_amd64.deb"
+            # Portable tarball
+            (cd desktop/build/bin && tar -czvf "../../../dist-desktop/mobius-desktop_${VERSION}_linux_amd64.tar.gz" "mobius-desktop")
+          fi
+
+      - name: Upload Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.name }}
+          path: dist-desktop/*
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-cli, build-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download All Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+
+      - name: Generate Checksums
+        working-directory: release-dist
+        run: sha256sum * > checksums.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/mobius_*
-            dist/checksums.txt
+            release-dist/*
           generate_release_notes: true

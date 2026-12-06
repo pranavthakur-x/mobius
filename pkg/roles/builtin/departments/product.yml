@@ -1,5 +1,6 @@
 id: product
-name: Product
+name: Product & Docs
 roles:
   - product_manager
+  - docs_engineer
 default_lead: product_manager

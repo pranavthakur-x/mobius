@@ -91,7 +91,7 @@ func NewService(rt Runtime, app *cli.App, roleStore *roles.Store, opts Options) 
 	}
 	version := strings.TrimSpace(opts.Version)
 	if version == "" {
-		version = "v0.1.0"
+		version = "v0.2.0"
 	}
 
 	activeChat := ""

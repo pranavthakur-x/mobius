@@ -2,58 +2,60 @@
 
 @layer base {
   /* =====================================================================
-     LIGHT THEME — Linear Alabaster
-     Floor (#f4f4f5) -> Inset Sheet (#ffffff) -> Surface (#fafafa)
+     LIGHT THEME — Mobius Alabaster Slate
+     Floor (#f2f4f8) -> Canvas (#ffffff) -> Surface (#f8f9fc)
      ===================================================================== */
   :root,
   [data-theme="light"] {
     color-scheme: light;
-    --bg-app: #f4f4f5;
+    --bg-app: #f2f4f8;
     --bg-canvas: #ffffff;
-    --bg-surface: #ffffff;
-    --bg-surface-2: #f8f8f9;
-    --bg-hover: #efefeff0;
-    --bg-active: #e8e8ec;
-    --bg-code: #f7f7f8;
-    --bg-code-header: #eff0f2;
+    --bg-surface: #f8f9fc;
+    --bg-surface-2: #eff2f7;
+    --bg-hover: rgba(15, 23, 42, 0.045);
+    --bg-active: rgba(74, 108, 247, 0.09);
+    --bg-code: #f5f7fb;
+    --bg-code-header: #ebeef5;
 
-    --border-subtle: #e6e6e9;
-    --border-strong: #d3d3d9;
+    --border-subtle: #e4e8f0;
+    --border-strong: #cfd6e3;
 
-    --text-primary: #111114;
-    --text-secondary: #52525b;
-    --text-muted: #8a8a96;
+    --text-strong: #0f172a;
+    --text-primary: #1f2937;
+    --text-secondary: #526075;
+    --text-muted: #7b879c;
+    --text-code-inline: #2c4ec4;
 
-    /* Primary CTA: Crisp high-contrast ink or signature accent */
-    --action-bg: #18181b;
-    --action-hover: #27272a;
-    --action-fg: #ffffff;
+    /* Primary CTA: Crisp slate ink */
+    --action-bg: #182030;
+    --action-hover: #27334a;
+    --action-fg: #f8fafc;
 
-    /* Signature Accent (default: Linear Indigo #5e6ad2) */
-    --accent: #5e6ad2;
-    --accent-hover: #4e5bc4;
-    --accent-soft: rgba(94, 106, 210, 0.1);
-    --accent-border: rgba(94, 106, 210, 0.3);
+    /* Signature Accent: Restrained Steel Indigo */
+    --accent: #4a6cf7;
+    --accent-hover: #3b5ce5;
+    --accent-soft: rgba(74, 108, 247, 0.09);
+    --accent-border: rgba(74, 108, 247, 0.26);
     --accent-fg: #ffffff;
 
     /* Desaturated functional semantics */
-    --emerald: #16803c;
-    --emerald-soft: rgba(22, 128, 60, 0.09);
-    --violet: #6d28d9;
-    --violet-soft: rgba(109, 40, 217, 0.09);
+    --emerald: #15803d;
+    --emerald-soft: rgba(21, 128, 61, 0.09);
+    --violet: #6d4aff;
+    --violet-soft: rgba(109, 74, 255, 0.09);
     --amber: #b45309;
     --amber-soft: rgba(180, 83, 9, 0.1);
     --danger: #dc2626;
     --danger-soft: rgba(220, 38, 38, 0.09);
 
-    --shadow-sheet: 0 1px 2px rgba(17, 17, 20, 0.04), 0 0 0 1px var(--border-subtle);
-    --shadow-card: 0 1px 2px rgba(17, 17, 20, 0.04);
-    --shadow-float: 0 18px 48px rgba(17, 17, 20, 0.14), 0 2px 8px rgba(17, 17, 20, 0.06);
+    --shadow-sheet: 0 1px 2px rgba(15, 23, 42, 0.04), 0 0 0 1px var(--border-subtle);
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --shadow-float: 0 18px 48px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06);
 
     /* Syntax highlighting (Light) */
-    --hl-comment: #8a8a96;
+    --hl-comment: #7b879c;
     --hl-keyword: #6d28d9;
-    --hl-string: #16803c;
+    --hl-string: #15803d;
     --hl-number: #c2410c;
     --hl-func: #2563eb;
     --hl-type: #b45309;
@@ -66,65 +68,68 @@
     --diff-del-bg: rgba(220, 38, 38, 0.08);
     --diff-del-gutter: rgba(220, 38, 38, 0.15);
     --diff-del-word: rgba(220, 38, 38, 0.22);
-    --diff-hunk-bg: #f1f2f5;
+    --diff-hunk-bg: #eef1f7;
   }
 
   /* =====================================================================
-     DARK THEME — Linear Obsidian
-     Floor (#08090a) -> Inset Sheet (#0f1012) -> Surface (#15161a)
+     DARK THEME — Mobius Pitch Black (OLED Black + Soft Low-Glare Text)
+     Floor (#000000) -> Canvas (#09090b) -> Surface (#111113) -> Elevated (#18181b)
      ===================================================================== */
   [data-theme="dark"] {
     color-scheme: dark;
-    --bg-app: #08090a;
-    --bg-canvas: #0f1012;
-    --bg-surface: #15161a;
-    --bg-surface-2: #191a1f;
-    --bg-hover: rgba(255, 255, 255, 0.05);
-    --bg-active: rgba(255, 255, 255, 0.085);
-    --bg-code: #0b0c0e;
-    --bg-code-header: #131418;
+    --bg-app: #000000;
+    --bg-canvas: #09090b;
+    --bg-surface: #111113;
+    --bg-surface-2: #18181b;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-active: rgba(127, 166, 255, 0.12);
+    --bg-code: #060608;
+    --bg-code-header: #101012;
 
-    --border-subtle: rgba(255, 255, 255, 0.07);
-    --border-strong: rgba(255, 255, 255, 0.14);
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
 
-    --text-primary: #f2f2f5;
-    --text-secondary: #9a9aa6;
-    --text-muted: #62626e;
+    /* Soft off-white tiers — comfortable long-form reading on pitch black */
+    --text-strong: #e4e4e7;
+    --text-primary: #c9c9d0;
+    --text-secondary: #8e8e98;
+    --text-muted: #60606a;
+    --text-code-inline: #9ec0ff;
 
-    /* Primary CTA: Crisp stark white */
-    --action-bg: #f2f2f5;
-    --action-hover: #ffffff;
+    /* Primary CTA: Soft brushed silver (no stark white glare) */
+    --action-bg: #d4d4d8;
+    --action-hover: #e4e4e7;
     --action-fg: #09090b;
 
-    /* Signature Accent (default: Linear Indigo #6e7bf2) */
-    --accent: #6e7bf2;
-    --accent-hover: #828ef5;
-    --accent-soft: rgba(110, 123, 242, 0.14);
-    --accent-border: rgba(110, 123, 242, 0.34);
-    --accent-fg: #ffffff;
+    /* Signature Accent: Calm Periwinkle / Steel Indigo */
+    --accent: #7fa6ff;
+    --accent-hover: #96b7ff;
+    --accent-soft: rgba(127, 166, 255, 0.12);
+    --accent-border: rgba(127, 166, 255, 0.28);
+    --accent-fg: #050507;
 
     /* Desaturated functional semantics */
-    --emerald: #34d399;
-    --emerald-soft: rgba(52, 211, 153, 0.11);
-    --violet: #a78bfa;
-    --violet-soft: rgba(167, 139, 250, 0.12);
-    --amber: #f5b942;
-    --amber-soft: rgba(245, 185, 66, 0.12);
-    --danger: #f06a6a;
-    --danger-soft: rgba(240, 106, 106, 0.12);
+    --emerald: #4ade80;
+    --emerald-soft: rgba(74, 222, 128, 0.11);
+    --violet: #b197fc;
+    --violet-soft: rgba(177, 151, 252, 0.12);
+    --amber: #f3ba54;
+    --amber-soft: rgba(243, 186, 84, 0.12);
+    --danger: #f07575;
+    --danger-soft: rgba(240, 117, 117, 0.12);
 
-    --shadow-sheet: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px var(--border-subtle);
-    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.35);
-    --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 64px rgba(0, 0, 0, 0.65);
+    --shadow-sheet: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 0 0 1px var(--border-subtle);
+    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 1px 3px rgba(0, 0, 0, 0.5);
+    --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 24px 64px rgba(0, 0, 0, 0.8);
 
-    /* Syntax highlighting (Dark) */
-    --hl-comment: #62626e;
-    --hl-keyword: #c4b5fd;
-    --hl-string: #6ee7b7;
-    --hl-number: #fdba74;
-    --hl-func: #93c5fd;
-    --hl-type: #fde047;
-    --hl-attr: #7dd3fc;
+    /* Syntax highlighting (Dark — calm pastel palette on black) */
+    --hl-comment: #666672;
+    --hl-keyword: #c4a7fa;
+    --hl-string: #81dfa8;
+    --hl-number: #f5b97d;
+    --hl-func: #82b0ff;
+    --hl-type: #e9cc7e;
+    --hl-attr: #7fd4f5;
 
     /* Code Diff Surfaces (Dark — GitHub/Zed grade) */
     --diff-add-bg: rgba(46, 160, 67, 0.13);
@@ -133,55 +138,7 @@
     --diff-del-bg: rgba(248, 81, 73, 0.13);
     --diff-del-gutter: rgba(248, 81, 73, 0.24);
     --diff-del-word: rgba(248, 81, 73, 0.36);
-    --diff-hunk-bg: #15171e;
-  }
-
-  /* =====================================================================
-     SIGNATURE ACCENT PALETTES
-     ===================================================================== */
-  [data-theme="light"][data-accent="vermilion"] {
-    --accent: #e5481f;
-    --accent-hover: #cc3a14;
-    --accent-soft: rgba(229, 72, 31, 0.09);
-    --accent-border: rgba(229, 72, 31, 0.28);
-    --accent-fg: #ffffff;
-  }
-  [data-theme="dark"][data-accent="vermilion"] {
-    --accent: #ff5c33;
-    --accent-hover: #ff7452;
-    --accent-soft: rgba(255, 92, 51, 0.13);
-    --accent-border: rgba(255, 92, 51, 0.34);
-    --accent-fg: #ffffff;
-  }
-
-  [data-theme="light"][data-accent="emerald"] {
-    --accent: #059669;
-    --accent-hover: #047857;
-    --accent-soft: rgba(5, 150, 105, 0.09);
-    --accent-border: rgba(5, 150, 105, 0.28);
-    --accent-fg: #ffffff;
-  }
-  [data-theme="dark"][data-accent="emerald"] {
-    --accent: #10b981;
-    --accent-hover: #34d399;
-    --accent-soft: rgba(16, 185, 129, 0.13);
-    --accent-border: rgba(16, 185, 129, 0.34);
-    --accent-fg: #032219;
-  }
-
-  [data-theme="light"][data-accent="mono"] {
-    --accent: #18181b;
-    --accent-hover: #27272a;
-    --accent-soft: rgba(24, 24, 27, 0.07);
-    --accent-border: rgba(24, 24, 27, 0.24);
-    --accent-fg: #ffffff;
-  }
-  [data-theme="dark"][data-accent="mono"] {
-    --accent: #e4e4e7;
-    --accent-hover: #ffffff;
-    --accent-soft: rgba(228, 228, 231, 0.11);
-    --accent-border: rgba(228, 228, 231, 0.28);
-    --accent-fg: #09090b;
+    --diff-hunk-bg: #121215;
   }
 
   * {
@@ -193,13 +150,14 @@
     color: var(--text-primary);
     font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-    letter-spacing: -0.011em;
+    letter-spacing: 0;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   .font-display {
     font-family: "Inter Variable", "Plus Jakarta Sans Variable", -apple-system, sans-serif;
-    letter-spacing: -0.025em;
+    letter-spacing: -0.02em;
   }
 
   code,
@@ -293,8 +251,49 @@
   animation: fadeRise 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes mobiusTileEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mobiusPixelIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.35);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.mobius-splash-tile {
+  animation: mobiusTileEnter 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.mobius-splash-pixel {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mobiusPixelIn 360ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-in {
+  .animate-in,
+  .mobius-splash-tile,
+  .mobius-splash-pixel {
     animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 }

@@ -186,7 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className="wails-nodrag inline-flex items-center gap-2 px-1 py-1 rounded-md hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
           title="Mobius"
         >
-          <MobiusMascot className="w-[18px] h-[13px] shrink-0" />
+          <MobiusMascot className="w-[20px] h-[20px] shrink-0" />
           <span className="text-[13px] font-semibold text-[var(--text-primary)] tracking-[-0.01em]">
             mobius
           </span>

@@ -7,7 +7,7 @@ import type {
   SavedAPI,
   SettingsSection,
 } from '../types/workbench';
-import type { AccentPalette, ThemePreference } from '../lib/theme';
+import type { ThemePreference } from '../lib/theme';
 import { isWailsDesktop, transport } from '../lib/transport';
 
 interface SettingsViewProps {
@@ -16,18 +16,9 @@ interface SettingsViewProps {
   limits?: AgentLimits;
   sensors?: string[];
   themePreference: ThemePreference;
-  accent: AccentPalette;
   onSelectTheme: (pref: ThemePreference) => void;
-  onSelectAccent: (accent: AccentPalette) => void;
   onChanged: () => void;
 }
-
-const ACCENT_OPTIONS: { id: AccentPalette; label: string; swatch: string }[] = [
-  { id: 'indigo', label: 'Indigo', swatch: '#5e6ad2' },
-  { id: 'vermilion', label: 'Vermilion', swatch: '#ff5c33' },
-  { id: 'emerald', label: 'Emerald', swatch: '#10b981' },
-  { id: 'mono', label: 'Mono', swatch: '#71717a' },
-];
 
 const SHORTCUTS = [
   { keys: '⌘ K', desc: 'Open global command palette' },
@@ -54,9 +45,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   limits,
   sensors,
   themePreference,
-  accent,
   onSelectTheme,
-  onSelectAccent,
   onChanged,
 }) => {
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -493,30 +482,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   [
                     {
                       id: 'dark',
-                      label: 'Obsidian',
+                      label: 'Black',
                       sub: 'Dark mode',
                       icon: <Moon className="w-3.5 h-3.5" />,
-                      floor: '#08090a',
-                      sheet: '#0f1012',
-                      border: 'rgba(255,255,255,0.1)',
+                      floor: '#000000',
+                      sheet: '#09090b',
+                      border: 'rgba(255,255,255,0.12)',
                     },
                     {
                       id: 'light',
                       label: 'Alabaster',
                       sub: 'Light mode',
                       icon: <Sun className="w-3.5 h-3.5" />,
-                      floor: '#f4f4f5',
+                      floor: '#f2f4f8',
                       sheet: '#ffffff',
-                      border: '#e5e5e7',
+                      border: '#e4e8f0',
                     },
                     {
                       id: 'system',
                       label: 'System',
                       sub: 'Match OS',
                       icon: <Monitor className="w-3.5 h-3.5" />,
-                      floor: 'linear-gradient(135deg, #f4f4f5 50%, #08090a 50%)',
-                      sheet: 'linear-gradient(135deg, #ffffff 50%, #0f1012 50%)',
-                      border: '#71717a',
+                      floor: 'linear-gradient(135deg, #f2f4f8 50%, #000000 50%)',
+                      sheet: 'linear-gradient(135deg, #ffffff 50%, #09090b 50%)',
+                      border: '#60606a',
                     },
                   ] as const
                 ).map((opt) => {
@@ -551,38 +540,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                           {opt.sub}
                         </div>
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-3 pt-4 border-t border-[var(--border-subtle)]">
-              <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
-                Accent color
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {ACCENT_OPTIONS.map((opt) => {
-                  const active = accent === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => onSelectAccent(opt.id)}
-                      className={`px-3.5 py-2.5 rounded-lg border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                        active
-                          ? 'bg-[var(--bg-active)] border-[var(--accent)] text-[var(--text-primary)] font-medium'
-                          : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0"
-                          style={{ backgroundColor: opt.swatch }}
-                        />
-                        <span className="text-[12.5px] truncate">{opt.label}</span>
-                      </span>
-                      {active && <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />}
                     </button>
                   );
                 })}

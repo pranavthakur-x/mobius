@@ -1,66 +1,110 @@
 import React, { useEffect, useState } from 'react';
+import {
+  MOBIUS_DARK_SHADES,
+  MOBIUS_LIGHT_SHADES,
+  MOBIUS_PIXELS,
+} from '../lib/mobiusPixels';
 
 interface MascotProps {
   className?: string;
   interactive?: boolean;
+  framed?: boolean;
 }
 
-// Authentic 7-segment Mobius figure-8 pixel emblem from internal/tui/mascot.go
-const SEGMENTS: { id: number; rects: [number, number, number, number][] }[] = [
-  { id: 0, rects: [[3, 2, 4, 2], [2, 3, 2, 2]] },
-  { id: 1, rects: [[7, 4, 2, 4], [6, 5, 4, 2]] },
-  { id: 2, rects: [[9, 8, 4, 2], [12, 7, 2, 2]] },
-  { id: 3, rects: [[13, 4, 2, 4]] },
-  { id: 4, rects: [[9, 2, 4, 2], [12, 3, 2, 2]] },
-  { id: 5, rects: [[3, 8, 4, 2], [2, 7, 2, 2]] },
-  { id: 6, rects: [[1, 4, 2, 4]] },
-];
-
-const ORBIT_ORDER = [0, 1, 2, 3, 4, 1, 5, 6];
-
 export const MobiusMascot: React.FC<MascotProps> = ({
-  className = 'w-6 h-[18px]',
+  className = 'w-6 h-6',
   interactive = false,
+  framed = true,
 }) => {
-  const [step, setStep] = useState<number | null>(null);
+  const [pulsePhase, setPulsePhase] = useState<number | null>(null);
+  const [isDark, setIsDark] = useState<boolean>(() =>
+    typeof document !== 'undefined'
+      ? document.documentElement.getAttribute('data-theme') !== 'light'
+      : true
+  );
 
   useEffect(() => {
-    if (step === null) return;
-    if (step >= ORBIT_ORDER.length * 2) {
-      setStep(null);
+    if (typeof document === 'undefined') return;
+    const sync = () => {
+      setIsDark(document.documentElement.getAttribute('data-theme') !== 'light');
+    };
+    sync();
+    const obs = new MutationObserver(sync);
+    obs.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (pulsePhase === null) return;
+    if (pulsePhase >= 1.25) {
+      setPulsePhase(null);
       return;
     }
-    const timer = window.setTimeout(() => setStep((s) => (s === null ? null : s + 1)), 70);
-    return () => window.clearTimeout(timer);
-  }, [step]);
+    const id = window.setTimeout(() => {
+      setPulsePhase((p) => (p === null ? null : p + 0.055));
+    }, 28);
+    return () => window.clearTimeout(id);
+  }, [pulsePhase]);
 
-  const activeSeg = step !== null ? ORBIT_ORDER[step % ORBIT_ORDER.length] : -1;
-  const trailSeg =
-    step !== null ? ORBIT_ORDER[(step + ORBIT_ORDER.length - 1) % ORBIT_ORDER.length] : -1;
-
-  const fillFor = (segId: number) => {
-    if (segId === activeSeg) return 'var(--text-primary)';
-    if (segId === trailSeg) return 'var(--violet)';
-    return 'var(--accent)';
-  };
+  const shades = isDark ? MOBIUS_DARK_SHADES : MOBIUS_LIGHT_SHADES;
 
   return (
     <svg
-      viewBox="0 0 16 12"
+      viewBox="24 24 976 976"
       fill="none"
       xmlns="http://www.w3.org/2000/svg"
       shapeRendering="crispEdges"
-      onClick={interactive ? () => setStep(0) : undefined}
+      onClick={interactive ? () => setPulsePhase(0) : undefined}
       className={`${className} ${interactive ? 'cursor-pointer' : ''}`}
       aria-hidden="true"
     >
-      {SEGMENTS.map((seg) => (
-        <g key={seg.id} style={{ fill: fillFor(seg.id), transition: 'fill 90ms ease' }}>
-          {seg.rects.map(([x, y, w, h], i) => (
-            <rect key={i} x={x} y={y} width={w} height={h} />
-          ))}
-        </g>
-      ))}
+      {framed && (
+        <>
+          <rect
+            x="24"
+            y="24"
+            width="976"
+            height="976"
+            rx="224"
+            fill={isDark ? '#0B0B0D' : '#FFFFFF'}
+          />
+          <rect
+            x="30"
+            y="30"
+            width="964"
+            height="964"
+            rx="218"
+            fill="none"
+            stroke={isDark ? 'rgba(255,255,255,0.16)' : 'rgba(9,9,11,0.12)'}
+            strokeWidth="12"
+          />
+        </>
+      )}
+      <g>
+        {MOBIUS_PIXELS.map(([x, y, size, shade, phase], idx) => {
+          let fill: string = shades[shade] ?? shades[0];
+          if (pulsePhase !== null) {
+            const dist = Math.abs(phase - pulsePhase);
+            if (dist < 0.11) {
+              fill = isDark ? '#FFFFFF' : '#000000';
+            }
+          }
+          return (
+            <rect
+              key={idx}
+              x={x}
+              y={y}
+              width={size}
+              height={size}
+              rx={size * 0.14}
+              fill={fill}
+            />
+          );
+        })}
+      </g>
     </svg>
   );
 };
