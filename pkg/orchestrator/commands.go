@@ -35,7 +35,7 @@ func HelpText() string {
 
 ### Role Delegation & Mentions
 • *<role> <task> — Direct delegation to a role (e.g. *Software Engineer fix race bug)
-• tell <team> <directive> — Send an in-flight steering directive to a team
+• tell <team> <directive> — Send an in-flight steering directive to a live team id (not English "tell me …")
 • create team <dept> — Instantiate a new team from a department template
 
 ### Navigation & Shortcuts
@@ -97,16 +97,20 @@ func parseInput(input string, mgr *Manager) parsedCommand {
 	}
 
 	if d, ok := parseTellSteer(trimmed, "tell"); ok {
-		out.kind = cmdTell
-		out.teamID = d.teamID
-		out.directive = d.directive
-		return out
+		if teamID, ok := resolveKnownTeam(mgr, d.teamID); ok {
+			out.kind = cmdTell
+			out.teamID = teamID
+			out.directive = d.directive
+			return out
+		}
 	}
 	if d, ok := parseTellSteer(trimmed, "steer"); ok {
-		out.kind = cmdSteer
-		out.teamID = d.teamID
-		out.directive = d.directive
-		return out
+		if teamID, ok := resolveKnownTeam(mgr, d.teamID); ok {
+			out.kind = cmdSteer
+			out.teamID = teamID
+			out.directive = d.directive
+			return out
+		}
 	}
 
 	if teamID, task, ok := parseTeamLead(trimmed); ok {
@@ -187,6 +191,13 @@ func (m *Manager) storeRolesByLongestName() []struct {
 type directiveParse struct {
 	teamID    string
 	directive string
+}
+
+func resolveKnownTeam(mgr *Manager, token string) (string, bool) {
+	if mgr == nil {
+		return "", false
+	}
+	return mgr.ResolveTeamID(token)
 }
 
 func parseTellSteer(input, verb string) (directiveParse, bool) {

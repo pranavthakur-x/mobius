@@ -1,0 +1,300 @@
+@import "tailwindcss";
+
+@layer base {
+  /* =====================================================================
+     LIGHT THEME — Linear Alabaster
+     Floor (#f4f4f5) -> Inset Sheet (#ffffff) -> Surface (#fafafa)
+     ===================================================================== */
+  :root,
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg-app: #f4f4f5;
+    --bg-canvas: #ffffff;
+    --bg-surface: #ffffff;
+    --bg-surface-2: #f8f8f9;
+    --bg-hover: #efefeff0;
+    --bg-active: #e8e8ec;
+    --bg-code: #f7f7f8;
+    --bg-code-header: #eff0f2;
+
+    --border-subtle: #e6e6e9;
+    --border-strong: #d3d3d9;
+
+    --text-primary: #111114;
+    --text-secondary: #52525b;
+    --text-muted: #8a8a96;
+
+    /* Primary CTA: Crisp high-contrast ink or signature accent */
+    --action-bg: #18181b;
+    --action-hover: #27272a;
+    --action-fg: #ffffff;
+
+    /* Signature Accent (default: Linear Indigo #5e6ad2) */
+    --accent: #5e6ad2;
+    --accent-hover: #4e5bc4;
+    --accent-soft: rgba(94, 106, 210, 0.1);
+    --accent-border: rgba(94, 106, 210, 0.3);
+    --accent-fg: #ffffff;
+
+    /* Desaturated functional semantics */
+    --emerald: #16803c;
+    --emerald-soft: rgba(22, 128, 60, 0.09);
+    --violet: #6d28d9;
+    --violet-soft: rgba(109, 40, 217, 0.09);
+    --amber: #b45309;
+    --amber-soft: rgba(180, 83, 9, 0.1);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.09);
+
+    --shadow-sheet: 0 1px 2px rgba(17, 17, 20, 0.04), 0 0 0 1px var(--border-subtle);
+    --shadow-card: 0 1px 2px rgba(17, 17, 20, 0.04);
+    --shadow-float: 0 18px 48px rgba(17, 17, 20, 0.14), 0 2px 8px rgba(17, 17, 20, 0.06);
+
+    /* Syntax highlighting (Light) */
+    --hl-comment: #8a8a96;
+    --hl-keyword: #6d28d9;
+    --hl-string: #16803c;
+    --hl-number: #c2410c;
+    --hl-func: #2563eb;
+    --hl-type: #b45309;
+    --hl-attr: #0369a1;
+
+    /* Code Diff Surfaces (Light — GitHub/Zed grade) */
+    --diff-add-bg: rgba(22, 163, 74, 0.09);
+    --diff-add-gutter: rgba(22, 163, 74, 0.16);
+    --diff-add-word: rgba(22, 163, 74, 0.24);
+    --diff-del-bg: rgba(220, 38, 38, 0.08);
+    --diff-del-gutter: rgba(220, 38, 38, 0.15);
+    --diff-del-word: rgba(220, 38, 38, 0.22);
+    --diff-hunk-bg: #f1f2f5;
+  }
+
+  /* =====================================================================
+     DARK THEME — Linear Obsidian
+     Floor (#08090a) -> Inset Sheet (#0f1012) -> Surface (#15161a)
+     ===================================================================== */
+  [data-theme="dark"] {
+    color-scheme: dark;
+    --bg-app: #08090a;
+    --bg-canvas: #0f1012;
+    --bg-surface: #15161a;
+    --bg-surface-2: #191a1f;
+    --bg-hover: rgba(255, 255, 255, 0.05);
+    --bg-active: rgba(255, 255, 255, 0.085);
+    --bg-code: #0b0c0e;
+    --bg-code-header: #131418;
+
+    --border-subtle: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.14);
+
+    --text-primary: #f2f2f5;
+    --text-secondary: #9a9aa6;
+    --text-muted: #62626e;
+
+    /* Primary CTA: Crisp stark white */
+    --action-bg: #f2f2f5;
+    --action-hover: #ffffff;
+    --action-fg: #09090b;
+
+    /* Signature Accent (default: Linear Indigo #6e7bf2) */
+    --accent: #6e7bf2;
+    --accent-hover: #828ef5;
+    --accent-soft: rgba(110, 123, 242, 0.14);
+    --accent-border: rgba(110, 123, 242, 0.34);
+    --accent-fg: #ffffff;
+
+    /* Desaturated functional semantics */
+    --emerald: #34d399;
+    --emerald-soft: rgba(52, 211, 153, 0.11);
+    --violet: #a78bfa;
+    --violet-soft: rgba(167, 139, 250, 0.12);
+    --amber: #f5b942;
+    --amber-soft: rgba(245, 185, 66, 0.12);
+    --danger: #f06a6a;
+    --danger-soft: rgba(240, 106, 106, 0.12);
+
+    --shadow-sheet: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 0 0 1px var(--border-subtle);
+    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 64px rgba(0, 0, 0, 0.65);
+
+    /* Syntax highlighting (Dark) */
+    --hl-comment: #62626e;
+    --hl-keyword: #c4b5fd;
+    --hl-string: #6ee7b7;
+    --hl-number: #fdba74;
+    --hl-func: #93c5fd;
+    --hl-type: #fde047;
+    --hl-attr: #7dd3fc;
+
+    /* Code Diff Surfaces (Dark — GitHub/Zed grade) */
+    --diff-add-bg: rgba(46, 160, 67, 0.13);
+    --diff-add-gutter: rgba(46, 160, 67, 0.24);
+    --diff-add-word: rgba(46, 160, 67, 0.36);
+    --diff-del-bg: rgba(248, 81, 73, 0.13);
+    --diff-del-gutter: rgba(248, 81, 73, 0.24);
+    --diff-del-word: rgba(248, 81, 73, 0.36);
+    --diff-hunk-bg: #15171e;
+  }
+
+  /* =====================================================================
+     SIGNATURE ACCENT PALETTES
+     ===================================================================== */
+  [data-theme="light"][data-accent="vermilion"] {
+    --accent: #e5481f;
+    --accent-hover: #cc3a14;
+    --accent-soft: rgba(229, 72, 31, 0.09);
+    --accent-border: rgba(229, 72, 31, 0.28);
+    --accent-fg: #ffffff;
+  }
+  [data-theme="dark"][data-accent="vermilion"] {
+    --accent: #ff5c33;
+    --accent-hover: #ff7452;
+    --accent-soft: rgba(255, 92, 51, 0.13);
+    --accent-border: rgba(255, 92, 51, 0.34);
+    --accent-fg: #ffffff;
+  }
+
+  [data-theme="light"][data-accent="emerald"] {
+    --accent: #059669;
+    --accent-hover: #047857;
+    --accent-soft: rgba(5, 150, 105, 0.09);
+    --accent-border: rgba(5, 150, 105, 0.28);
+    --accent-fg: #ffffff;
+  }
+  [data-theme="dark"][data-accent="emerald"] {
+    --accent: #10b981;
+    --accent-hover: #34d399;
+    --accent-soft: rgba(16, 185, 129, 0.13);
+    --accent-border: rgba(16, 185, 129, 0.34);
+    --accent-fg: #032219;
+  }
+
+  [data-theme="light"][data-accent="mono"] {
+    --accent: #18181b;
+    --accent-hover: #27272a;
+    --accent-soft: rgba(24, 24, 27, 0.07);
+    --accent-border: rgba(24, 24, 27, 0.24);
+    --accent-fg: #ffffff;
+  }
+  [data-theme="dark"][data-accent="mono"] {
+    --accent: #e4e4e7;
+    --accent-hover: #ffffff;
+    --accent-soft: rgba(228, 228, 231, 0.11);
+    --accent-border: rgba(228, 228, 231, 0.28);
+    --accent-fg: #09090b;
+  }
+
+  * {
+    border-color: var(--border-subtle);
+  }
+
+  body {
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family: "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    letter-spacing: -0.011em;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .font-display {
+    font-family: "Inter Variable", "Plus Jakarta Sans Variable", -apple-system, sans-serif;
+    letter-spacing: -0.025em;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+  }
+}
+
+/* highlight.js dual-theme syntax colors */
+.hljs-comment,
+.hljs-quote {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-deletion {
+  color: var(--hl-keyword);
+}
+.hljs-string,
+.hljs-addition,
+.hljs-regexp {
+  color: var(--hl-string);
+}
+.hljs-number,
+.hljs-literal,
+.hljs-symbol {
+  color: var(--hl-number);
+}
+.hljs-title,
+.hljs-section,
+.hljs-title\.function_ {
+  color: var(--hl-func);
+}
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-title\.class_ {
+  color: var(--hl-type);
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-property {
+  color: var(--hl-attr);
+}
+
+.wails-drag {
+  --wails-draggable: drag;
+}
+
+.wails-nodrag {
+  --wails-draggable: no-drag;
+}
+
+@keyframes fadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-in {
+  animation: fadeRise 130ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-in {
+    animation: none !important;
+  }
+}

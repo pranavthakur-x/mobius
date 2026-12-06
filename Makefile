@@ -14,7 +14,7 @@ GOMOD=$(GOCMD) mod
 GOFMT=gofmt
 GOVET=$(GOCMD) vet
 
-.PHONY: all build run test test-race test-coverage fmt vet lint clean tidy help
+.PHONY: all build run ui-install ui-build ui-run desktop-dev desktop-build test test-race test-coverage fmt vet lint clean tidy help
 
 all: fmt vet lint test build
 
@@ -22,12 +22,35 @@ all: fmt vet lint test build
 build:
 	@mkdir -p $(BUILD_DIR)
 	@echo "==> Building $(BUILD_DIR)/$(BINARY_NAME)..."
-	$(GOBUILD) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)/main.go
+	$(GOBUILD) -o $(BUILD_DIR)/$(BINARY_NAME) $(CMD_DIR)
 	@echo "==> Build complete: $(BUILD_DIR)/$(BINARY_NAME)"
 
 ## run: Run Mobius interactive REPL
 run:
-	@$(GOCMD) run $(CMD_DIR)/main.go
+	@$(GOCMD) run $(CMD_DIR)
+
+## ui-install: Install React + TypeScript UI dependencies
+ui-install:
+	@cd desktop/frontend && npm install
+
+## ui-build: Typecheck and bundle React + TypeScript UI
+ui-build:
+	@cd desktop/frontend && npm run build
+
+## ui-run: Launch Mobius Orchestrator Web UI server on 127.0.0.1:7777
+ui-run:
+	@$(GOCMD) run $(CMD_DIR) ui
+
+WAILS_TAGS=$(shell pkg-config --exists webkit2gtk-4.1 2>/dev/null && echo "-tags webkit2_41")
+WAILS_BIN=$(shell command -v wails 2>/dev/null || echo "$(shell go env GOPATH)/bin/wails")
+
+## desktop-dev: Run native Wails desktop app in live reload mode (requires wails CLI + GTK/WebKit on Linux)
+desktop-dev:
+	@cd desktop && WEBKIT_DISABLE_DMABUF_RENDERER=1 $(WAILS_BIN) dev $(WAILS_TAGS)
+
+## desktop-build: Build native Wails desktop application binary
+desktop-build:
+	@cd desktop && $(WAILS_BIN) build $(WAILS_TAGS)
 
 ## test: Run unit test suite
 test:

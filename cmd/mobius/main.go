@@ -36,6 +36,7 @@ Usage:
 
 Examples:
   mobius                              # Launch interactive TUI in current directory
+  mobius ui                           # Launch Orchestrator Web/Desktop UI server
   mobius "fix test failures"          # Run one-shot instruction in current directory
   mobius ~/my-repo "add unit tests"   # Run instruction in target directory
 
@@ -54,6 +55,11 @@ Environment Variables:
 
 func main() {
 	_ = godotenv.Load()
+
+	if len(os.Args) > 1 && os.Args[1] == "ui" {
+		runUIServer(os.Args[2:])
+		return
+	}
 
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
