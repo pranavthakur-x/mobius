@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -249,10 +250,12 @@ func ReadWorkspaceFile(dir, relPath string) (string, error) {
 	}
 	defer f.Close()
 
-	buf := make([]byte, maxReadFileBytes+1)
-	n, _ := f.Read(buf)
-	text := string(buf[:min(n, maxReadFileBytes)])
-	if n > maxReadFileBytes {
+	data, err := io.ReadAll(io.LimitReader(f, maxReadFileBytes+1))
+	if err != nil {
+		return "", fmt.Errorf("read file: %w", err)
+	}
+	text := string(data[:min(len(data), maxReadFileBytes)])
+	if len(data) > maxReadFileBytes {
 		text += "\n... [file truncated at 256 KB]\n"
 	}
 	return redact.Redact(text), nil
@@ -282,6 +285,9 @@ func WriteWorkspaceFile(dir, relPath, content string) error {
 	cleaned := filepath.Clean(relPath)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("file path escapes workspace")
+	}
+	if protected := protectedWorkspacePrefix(filepath.ToSlash(cleaned)); protected != "" {
+		return fmt.Errorf("modifying %s internals is not allowed", protected)
 	}
 	targetAbs := filepath.Join(absRoot, cleaned)
 	rel, err := filepath.Rel(absRoot, targetAbs)
@@ -494,6 +500,17 @@ func SearchWorkspaceFiles(dir, query string, caseSensitive, useRegex bool, limit
 	return matches, nil
 }
 
+func protectedWorkspacePrefix(slash string) string {
+	switch {
+	case slash == ".git" || strings.HasPrefix(slash, ".git/"):
+		return ".git"
+	case slash == ".mobius" || strings.HasPrefix(slash, ".mobius/"):
+		return ".mobius"
+	default:
+		return ""
+	}
+}
+
 func resolveSafeWorkspacePath(dir, relPath string) (string, string, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
@@ -514,9 +531,8 @@ func resolveSafeWorkspacePath(dir, relPath string) (string, string, error) {
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return "", "", fmt.Errorf("path escapes workspace")
 	}
-	slash := filepath.ToSlash(cleaned)
-	if slash == ".git" || strings.HasPrefix(slash, ".git/") {
-		return "", "", fmt.Errorf("modifying .git internals is not allowed")
+	if protected := protectedWorkspacePrefix(filepath.ToSlash(cleaned)); protected != "" {
+		return "", "", fmt.Errorf("modifying %s internals is not allowed", protected)
 	}
 	targetAbs := filepath.Join(absRoot, cleaned)
 	rel, err := filepath.Rel(absRoot, targetAbs)

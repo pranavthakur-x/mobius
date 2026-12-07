@@ -5,13 +5,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"mobius/pkg/llm"
 )
 
+const maxWorkspaceLayoutEntries = 28
+
 // Decide asks the orchestrator model how to route one user message.
 func (w *Workspace) Decide(ctx context.Context, userText string) (Decision, error) {
+	return w.DecideWithWorkspace(ctx, userText, "")
+}
+
+// DecideWithWorkspace asks the orchestrator model how to route one user message,
+// optionally grounding it with a compact 2-level directory layout of workDir.
+func (w *Workspace) DecideWithWorkspace(ctx context.Context, userText, workDir string) (Decision, error) {
 	catalog, err := json.Marshal(w.manager.CatalogSnapshot())
 	if err != nil {
 		return Decision{}, err
@@ -22,6 +33,13 @@ func (w *Workspace) Decide(ctx context.Context, userText string) (Decision, erro
 	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "<team_catalog>\n%s\n</team_catalog>\n", catalog)
+	if layout := workspaceLayoutSnapshot(workDir); len(layout) > 0 {
+		layoutJSON, err := json.Marshal(layout)
+		if err != nil {
+			return Decision{}, err
+		}
+		fmt.Fprintf(&sb, "<workspace_layout>\n%s\n</workspace_layout>\n", layoutJSON)
+	}
 	if running := w.manager.RunningWorkers(); len(running) > 0 {
 		runningJSON, err := json.Marshal(running)
 		if err != nil {
@@ -224,4 +242,47 @@ func validateDecision(d Decision, mgr *Manager) error {
 // DelegateAck returns the user-visible acknowledgment for a delegation.
 func DelegateAck(teamID, roleID string) string {
 	return fmt.Sprintf("Delegated to %s/%s.", teamID, roleID)
+}
+
+func workspaceLayoutSnapshot(workDir string) []string {
+	root := strings.TrimSpace(workDir)
+	if root == "" {
+		return nil
+	}
+	topEntries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	skip := map[string]bool{
+		".git": true, ".mobius": true, ".agents": true, ".cursor": true,
+		"node_modules": true, "vendor": true, "dist": true, "build": true,
+		"bin": true, "target": true, "__pycache__": true, ".venv": true,
+	}
+	var dirs []string
+	for _, entry := range topEntries {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(name, ".") || skip[name] {
+			continue
+		}
+		subEntries, err := os.ReadDir(filepath.Join(root, name))
+		addedSub := false
+		if err == nil {
+			for _, sub := range subEntries {
+				subName := sub.Name()
+				if !sub.IsDir() || strings.HasPrefix(subName, ".") || skip[subName] {
+					continue
+				}
+				dirs = append(dirs, name+"/"+subName)
+				addedSub = true
+			}
+		}
+		if !addedSub {
+			dirs = append(dirs, name)
+		}
+	}
+	sort.Strings(dirs)
+	if len(dirs) > maxWorkspaceLayoutEntries {
+		dirs = dirs[:maxWorkspaceLayoutEntries]
+	}
+	return dirs
 }

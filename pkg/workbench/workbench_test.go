@@ -383,6 +383,114 @@ func TestInFlightSteerDoesNotCancelActiveRun(t *testing.T) {
 	}
 }
 
+type queuedOrderRuntime struct {
+	*fakeRuntime
+	dispatched chan string
+	release1   chan struct{}
+	firstDone  bool
+}
+
+func (q *queuedOrderRuntime) Dispatch(ctx context.Context, chatID, input, runID string) (tui.DispatchHandle, error) {
+	q.dispatched <- input
+	if strings.HasPrefix(input, "steer ") {
+		return tui.DispatchHandle{ChatID: chatID, RunID: runID, Kind: "command", Reply: "Recorded directive."}, nil
+	}
+	if !q.firstDone {
+		q.firstDone = true
+		done := make(chan tui.DispatchDone, 1)
+		go func() {
+			select {
+			case <-ctx.Done():
+				done <- tui.DispatchDone{Err: ctx.Err()}
+			case <-q.release1:
+				done <- tui.DispatchDone{Reply: "first finished"}
+			}
+		}()
+		return tui.DispatchHandle{
+			ChatID: chatID,
+			RunID:  runID,
+			Kind:   "delegate",
+			TeamID: "engineering",
+			RoleID: "software_engineer",
+			Done:   done,
+		}, nil
+	}
+	return tui.DispatchHandle{
+		ChatID: chatID,
+		RunID:  runID,
+		Kind:   "reply",
+		Reply:  "second finished",
+	}, nil
+}
+
+func TestSendMessageQueuesWhileWorkerActiveAndSteerBypassesQueue(t *testing.T) {
+	dir := t.TempDir()
+	rt := &queuedOrderRuntime{
+		fakeRuntime: newFakeRuntime(dir),
+		dispatched:  make(chan string, 4),
+		release1:    make(chan struct{}),
+	}
+	svc := NewService(rt, nil, nil, Options{WorkDir: dir, DataDir: filepath.Join(dir, ".mobius")})
+	defer svc.Close()
+
+	// Message 1 starts software_engineer and stays running.
+	if err := svc.SendMessage(context.Background(), SendMessageRequest{
+		ChatID: "chat_1",
+		Input:  "tell me about this project",
+	}); err != nil {
+		t.Fatalf("SendMessage 1: %v", err)
+	}
+	select {
+	case got := <-rt.dispatched:
+		if got != "tell me about this project" {
+			t.Fatalf("unexpected first dispatch: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("first message was not dispatched")
+	}
+
+	// Message 2 arrives while software_engineer is working: orchestrator must stay paused (queued).
+	if err := svc.SendMessage(context.Background(), SendMessageRequest{
+		ChatID: "chat_1",
+		Input:  "do a short review",
+	}); err != nil {
+		t.Fatalf("SendMessage 2: %v", err)
+	}
+	select {
+	case got := <-rt.dispatched:
+		t.Fatalf("message 2 should stay queued while worker is active, but dispatched %q", got)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// Explicit Steer bypasses the pause queue and injects straight into the working agent.
+	if err := svc.SteerTeam(context.Background(), SteerTeamRequest{
+		ChatID:    "chat_1",
+		TeamID:    "engineering",
+		Directive: "focus on pkg/orchestrator",
+	}); err != nil {
+		t.Fatalf("SteerTeam: %v", err)
+	}
+	select {
+	case got := <-rt.dispatched:
+		if got != "steer engineering focus on pkg/orchestrator" {
+			t.Fatalf("unexpected steer dispatch: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("steer directive did not bypass pause queue")
+	}
+
+	// Release Message 1; Message 2 must automatically dispatch next.
+	close(rt.release1)
+	select {
+	case got := <-rt.dispatched:
+		if got != "do a short review" {
+			t.Fatalf("expected queued message 2 next, got %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued message 2 did not dispatch after worker finished")
+	}
+}
+
 func TestHistoryHydrationPreservesRoleAndErrorKind(t *testing.T) {
 	dir := t.TempDir()
 	rt := newFakeRuntime(dir)
@@ -982,5 +1090,33 @@ func TestCustomizationsRolesTeamsRulesPrompts(t *testing.T) {
 	lim, err := svc.SaveGuardrails(80, 420)
 	if err != nil || lim.MaxSteps != 80 || lim.TimeoutSeconds != 420 {
 		t.Fatalf("SaveGuardrails: %+v err=%v", lim, err)
+	}
+}
+
+func TestWorkspaceFileGuardsProtectGitAndMobius(t *testing.T) {
+	dir := t.TempDir()
+	for _, sub := range []string{".git", ".mobius"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sub, "state"), []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	protected := []string{".git", ".git/config", ".mobius", ".mobius/mobius.db"}
+	for _, p := range protected {
+		if err := WriteWorkspaceFile(dir, p, "corrupt"); err == nil {
+			t.Fatalf("WriteWorkspaceFile(%q) succeeded, expected rejection", p)
+		}
+		if err := DeleteWorkspacePath(dir, p); err == nil {
+			t.Fatalf("DeleteWorkspacePath(%q) succeeded, expected rejection", p)
+		}
+		if err := RenameWorkspacePath(dir, p, "moved"); err == nil {
+			t.Fatalf("RenameWorkspacePath(%q -> moved) succeeded, expected rejection", p)
+		}
+		if err := CreateWorkspaceDir(dir, p); err == nil {
+			t.Fatalf("CreateWorkspaceDir(%q) succeeded, expected rejection", p)
+		}
 	}
 }

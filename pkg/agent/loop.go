@@ -2,13 +2,18 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"mobius/pkg/agentctx"
 	"mobius/pkg/events"
 	"mobius/pkg/llm"
 	"mobius/pkg/sensors"
+	"net"
 	"strings"
+	"time"
 )
+
+var llmRetryBackoff = 1500 * time.Millisecond
 
 // Run executes the multi-step ReAct loop for userInstruction against c,
 // enforcing step, cost, and timeout limits and returning the final assistant reply.
@@ -82,7 +87,9 @@ func (a *Agent) RunObserved(ctx context.Context, c *agentctx.ConversationContext
 		currentTokenCount := agentctx.EstimateConversationTokens(c.Messages())
 		if a.compactor != nil && a.compactor.ShouldCompact(currentTokenCount) {
 			a.emitLine("[Step %d/%d] Summarizing...\n", step, a.maxSteps)
-			_ = a.compactor.Compact(ctx, c)
+			if err := a.compactor.Compact(ctx, c); err != nil {
+				a.emitLine("[Compaction] skipped: %v\n", err)
+			}
 		}
 
 		a.emitLine("[Step %d/%d] Thinking...\n", step, a.maxSteps)
@@ -106,7 +113,7 @@ func (a *Agent) RunObserved(ctx context.Context, c *agentctx.ConversationContext
 		if streamHook != nil {
 			onStream = llm.StreamCallback(streamHook)
 		}
-		resp, err := llm.GenerateWithStream(ctx, provider, req, onStream)
+		resp, err := a.generateWithRetry(ctx, step, provider, req, onStream)
 		if err != nil {
 			return "", fmt.Errorf("step %d LLM call failed: %w", step, err)
 		}
@@ -226,6 +233,44 @@ func (a *Agent) RunObserved(ctx context.Context, c *agentctx.ConversationContext
 		}
 	}
 	return "", fmt.Errorf("agent reached maximum step budget (%d steps)", a.maxSteps)
+}
+
+func (a *Agent) generateWithRetry(ctx context.Context, step int, provider llm.Provider, req *llm.ChatRequest, onStream llm.StreamCallback) (*llm.ChatResponse, error) {
+	resp, err := llm.GenerateWithStream(ctx, provider, req, onStream)
+	if err == nil || !isTransientLLMError(ctx, err) {
+		return resp, err
+	}
+	a.emitLine("[Step %d/%d] Stream stalled (%v), retrying once...\n", step, a.maxSteps, err)
+	if llmRetryBackoff > 0 {
+		timer := time.NewTimer(llmRetryBackoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return llm.GenerateWithStream(ctx, provider, req, onStream)
+}
+
+func isTransientLLMError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	if errors.Is(err, llm.ErrStreamIdle) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := err.Error()
+	for _, code := range []string{"status 429", "status 502", "status 503", "status 504"} {
+		if strings.Contains(msg, code) {
+			return true
+		}
+	}
+	return false
 }
 
 func formatSensorFailures(failed []sensors.Verdict) string {

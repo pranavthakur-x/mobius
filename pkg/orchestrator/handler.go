@@ -123,7 +123,11 @@ func (w *Workspace) route(ctx context.Context, input string, pc parsedCommand, m
 		if strings.TrimSpace(input) == "" {
 			return DispatchResult{}, fmt.Errorf("empty input")
 		}
-		dec, err := w.Decide(ctx, input)
+		workDir := ""
+		if record != nil {
+			workDir = record.Workspace
+		}
+		dec, err := w.DecideWithWorkspace(ctx, input, workDir)
 		if err != nil {
 			return DispatchResult{}, err
 		}
@@ -173,7 +177,7 @@ func (w *Workspace) dispatchTask(ctx context.Context, teamID, roleID, task, ack 
 	}
 
 	queued := w.manager.TaskUserContent(teamID, task)
-	claimed, err := w.manager.TryClaimOrPushNoteContext(ctx, teamID, roleID, worker.Session.Agent, queued)
+	claimed, err := w.manager.TryClaimWithTaskOrPushNoteContext(ctx, teamID, roleID, task, worker.Session.Agent, queued)
 	if err != nil {
 		return DispatchResult{}, err
 	}

@@ -161,3 +161,44 @@ func TestSelfHealingLoop_SensorFailureInjected(t *testing.T) {
 		t.Errorf("expected sensor failure message to be injected into conversation history")
 	}
 }
+
+type flakyOnceProvider struct {
+	calls int
+}
+
+func (f *flakyOnceProvider) Name() string { return "flaky-once" }
+
+func (f *flakyOnceProvider) Generate(_ context.Context, _ *llm.ChatRequest) (*llm.ChatResponse, error) {
+	f.calls++
+	if f.calls == 1 {
+		return nil, llm.ErrStreamIdle
+	}
+	return &llm.ChatResponse{Content: "recovered after stall"}, nil
+}
+
+func TestLoopRetriesTransientStreamStall(t *testing.T) {
+	orig := llmRetryBackoff
+	llmRetryBackoff = 5 * time.Millisecond
+	t.Cleanup(func() { llmRetryBackoff = orig })
+
+	p := &flakyOnceProvider{}
+	ag := &Agent{
+		threadID: "retry-thread",
+		provider: p,
+		registry: tools.NewRegistry(),
+		model:    "test-model",
+		maxSteps: 3,
+		timeout:  5 * time.Second,
+	}
+	conv := agentctx.NewConversationContext("system prompt")
+	res, err := ag.Run(context.Background(), conv, "review")
+	if err != nil {
+		t.Fatalf("expected retry to recover, got error: %v", err)
+	}
+	if res != "recovered after stall" {
+		t.Fatalf("res = %q, want %q", res, "recovered after stall")
+	}
+	if p.calls != 2 {
+		t.Fatalf("provider calls = %d, want 2", p.calls)
+	}
+}

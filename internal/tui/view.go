@@ -12,7 +12,7 @@ import (
 
 const (
 	sidebarWidth = 30
-	mobiusBanner = "v0.2.0"
+	mobiusBanner = "v0.2.1"
 )
 
 // LayoutSizes splits terminal height/width into header, body, footer.

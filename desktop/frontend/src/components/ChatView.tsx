@@ -64,6 +64,156 @@ interface QueuedMessage {
   targetRoleId?: string;
 }
 
+interface RoleHandoff {
+  roleId: string;
+  label: string;
+  prompt: string;
+}
+
+function getSituationalHandoffs(
+  lastReply: TimelineItem | null,
+  prevSegment: Segment | undefined,
+  allRoles: RoleInfo[]
+): RoleHandoff[] {
+  if (!lastReply || !lastReply.role_id) return [];
+
+  const hasRole = (id: string) =>
+    id !== lastReply.role_id && allRoles.some((r) => r.id === id);
+
+  const toolItems =
+    prevSegment?.kind === 'steps'
+      ? prevSegment.items.filter((i) => i.kind === 'tool')
+      : [];
+
+  const editedPaths: string[] = [];
+  for (const it of toolItems) {
+    const name = (it.tool_name || '').toLowerCase();
+    if (name === 'edit_file' || name === 'write_file') {
+      editedPaths.push(formatToolArgs(it.tool_args) || it.text);
+    }
+  }
+  const didEditCode = editedPaths.length > 0;
+  const editedUI = editedPaths.some((p) => /\.(tsx|jsx|css|scss|html|vue|svelte)\b/i.test(p));
+  const textLower = (lastReply.text || '').toLowerCase();
+
+  const out: RoleHandoff[] = [];
+  const push = (roleId: string, label: string, prompt: string) => {
+    if (out.length < 2 && hasRole(roleId) && !out.some((x) => x.roleId === roleId)) {
+      out.push({ roleId, label, prompt });
+    }
+  };
+
+  switch (lastReply.role_id) {
+    case 'code_review':
+    case 'security_auditor': {
+      const hasActionable =
+        /\b(request changes|\[p0\]|\[p1\]|\[p2\]|\[critical\]|\[high\]|vulnerability|findings|defect|race condition)\b/i.test(
+          lastReply.text
+        ) && !/\bno (real )?(defects|issues|findings|vulnerabilities) (exist|found)\b/i.test(textLower);
+      if (hasActionable) {
+        push(
+          'software_engineer',
+          'Fix with Software Engineer',
+          'Fix the review findings above with minimal, tested changes.'
+        );
+        if (/\bmissing tests?\b|\btest coverage\b/i.test(textLower)) {
+          push(
+            'test_engineer',
+            'Add tests with Test Engineer',
+            'Add targeted unit tests covering the edge cases and findings noted in the review above.'
+          );
+        }
+      }
+      break;
+    }
+
+    case 'accessibility_auditor': {
+      const hasActionable =
+        /\b(issue|finding|violation|missing|contrast|aria|focus|keyboard|fix)\b/i.test(textLower);
+      if (hasActionable) {
+        push(
+          'frontend_engineer',
+          'Fix with Frontend Engineer',
+          'Fix the accessibility and UX findings reported above.'
+        );
+      }
+      break;
+    }
+
+    case 'product_manager':
+      push(
+        'architect',
+        'Design with Systems Architect',
+        'Design the technical architecture and module boundaries for the specification above.'
+      );
+      push(
+        'software_engineer',
+        'Implement with Software Engineer',
+        'Implement the plan and acceptance criteria defined above with minimal, tested changes.'
+      );
+      break;
+
+    case 'architect':
+    case 'api_architect':
+      push(
+        'software_engineer',
+        'Implement with Software Engineer',
+        'Implement the architecture and contracts designed above with tests.'
+      );
+      if (/\b(ui|frontend|react|component|page|screen)\b/i.test(textLower)) {
+        push(
+          'frontend_engineer',
+          'Build UI with Frontend Engineer',
+          'Implement the frontend UI components described in the design above.'
+        );
+      }
+      break;
+
+    case 'incident_debugger':
+      push(
+        'software_engineer',
+        'Fix with Software Engineer',
+        'Implement a minimal fix for the root cause diagnosed above and verify it.'
+      );
+      push(
+        'test_engineer',
+        'Add regression test',
+        'Write a regression test that reproduces and locks down the root cause diagnosed above.'
+      );
+      break;
+
+    case 'docs_engineer':
+      // Documentation edits do not need code review prompts.
+      break;
+
+    default:
+      // Builder/engineering roles: only suggest review/testing when code was actually modified!
+      if (didEditCode) {
+        push(
+          'code_review',
+          'Review with Code Review',
+          'Review the changes just made for bugs, race conditions, and missing tests.'
+        );
+        if (lastReply.role_id === 'frontend_engineer' || editedUI) {
+          push(
+            'accessibility_auditor',
+            'Audit UX & a11y',
+            'Audit the UI changes just made for accessibility, keyboard navigation, and UX regressions.'
+          );
+        } else {
+          push(
+            'test_engineer',
+            'Add tests with Test Engineer',
+            'Add or strengthen tests covering the code changes just made.'
+          );
+        }
+      }
+      break;
+  }
+
+  return out;
+}
+
 const ARTIFACT_REF_RE = /artifact:\/\/[^\s)\]"'`]+/g;
 
 type Segment =
@@ -265,10 +415,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     () => allRoles.find((r) => r.id === targetRoleId),
     [allRoles, targetRoleId]
   );
-  const runningRole = useMemo(
-    () => allRoles.find((r) => r.state === 'running'),
+  const runningRoles = useMemo(
+    () => allRoles.filter((r) => r.state === 'running'),
     [allRoles]
   );
+  const runningRole = runningRoles[0];
   const segments = useMemo(() => groupItems(items), [items]);
   const isEmpty = segments.length === 0 && !streamingText;
 
@@ -523,8 +674,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     const chosenRole = (customRole !== undefined ? customRole : targetRoleId) || undefined;
     setRoleMenuOpen(false);
 
-    // While an agent run is in-flight, pressing Enter queues the message cleanly
-    // (with a 1-click "Steer" button on every queued message to inject it immediately).
+    // While a role is working, pause the orchestrator and keep new messages in the queue
+    // until the active agent finishes (use Steer to inject directly into the working agent).
     if (running && customText === undefined) {
       enqueueMessage(text, chosenRole);
       setDraft('');
@@ -567,7 +718,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
       {queue.length > 0 && (
         <div className="rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden animate-in">
           <div className="px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/45 flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)]">
-            <span>Queued ({queue.length}) · auto-sends next, or click Steer now</span>
+            <span>
+              Queued ({queue.length}) · orchestrator paused until agent finishes, or click Steer
+            </span>
             <button
               type="button"
               onClick={() => setQueue([])}
@@ -744,7 +897,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           }}
           placeholder={
             running
-              ? 'Queue follow-up, or type steer…'
+              ? 'Queue next message (Enter), or click Steer to guide active agent…'
               : targetRole
                 ? `Ask ${targetRole.name}… (@file to reference)`
                 : 'Ask anything… (@file, *role, /cmd)'
@@ -1038,7 +1191,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     type="button"
                     disabled={steeringId !== null}
                     onClick={() => void steerNow(draft, targetRoleId)}
-                    title="Steer the live running agent immediately with this message"
+                    title="Send this directly to the currently working agent"
                     className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[var(--amber-soft)] hover:bg-[var(--amber)] text-[var(--amber)] hover:text-black text-[11.5px] font-semibold transition-colors cursor-pointer"
                   >
                     {steeringId === '__draft__' ? (
@@ -1067,7 +1220,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
               type="submit"
               disabled={!draft.trim() || sending}
               aria-label={running ? 'Add to queue' : 'Send'}
-              title={running ? 'Add message to queue (Enter)' : 'Send (Enter)'}
+              title={
+                running
+                  ? 'Queue message until active agent finishes (Enter)'
+                  : 'Send (Enter)'
+              }
               className={`${
                 running
                   ? 'h-7 px-2.5 rounded-full gap-1 text-[11.5px] font-medium'
@@ -1092,57 +1249,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   );
 
   const lastSegment = segments[segments.length - 1];
+  const prevSegment = segments.length >= 2 ? segments[segments.length - 2] : undefined;
   const lastReply =
     !running && lastSegment?.kind === 'single' && lastSegment.item.kind === 'assistant'
       ? lastSegment.item
       : null;
+  const handoffs = useMemo(
+    () => getSituationalHandoffs(lastReply, prevSegment, allRoles),
+    [lastReply, prevSegment, allRoles]
+  );
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-[var(--bg-canvas)] relative">
-      {/* 03: VIEW BAR — Role Scope Lens (shown during active conversations or when scoped to a role) */}
-      {(!isEmpty || viewRoleId !== '') && (
-        <div className="h-10 shrink-0 px-4 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] select-none">
-          <div className="flex items-center gap-1 overflow-x-auto min-w-0">
-            <button
-              type="button"
-              onClick={() => onSelectRoleView('')}
-              className={`shrink-0 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
-                viewRoleId === ''
-                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              All
-            </button>
-            {allRoles.map((r) => {
-              const active = viewRoleId === r.id;
-              return (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => onSelectRoleView(r.id)}
-                  className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--bg-active)] text-[var(--text-primary)]'
-                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-                  }`}
-                >
-                  {r.state === 'running' ? (
-                    <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
-                  ) : (
-                    <span
-                      className="w-1.5 h-1.5 rounded-full"
-                      style={{ backgroundColor: roleColor(r.id) }}
-                    />
-                  )}
-                  <span>{shortRoleName(r)}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
+    <div className="flex-1 flex flex-col min-w-0 min-h-0 w-full bg-[var(--bg-canvas)] relative">
       {/* 04: CONTENT */}
       {isEmpty ? (
         /* ===============================================================
@@ -1216,7 +1334,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
             className="flex-1 overflow-y-auto px-6 py-7"
           >
-            <div className="max-w-[760px] mx-auto space-y-7">
+            <div className="w-full max-w-[760px] mx-auto space-y-7">
               {segments.map((seg, idx) =>
                 seg.kind === 'steps' ? (
                   <StepsDisclosure
@@ -1235,54 +1353,45 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 )
               )}
 
-              {lastReply && (
-                <div className="flex flex-wrap items-center gap-2 pt-1 pl-8">
-                  {allRoles.some((r) => r.id === 'code_review') &&
-                    lastReply.role_id !== 'code_review' && (
+              {handoffs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1 pl-9">
+                  {handoffs.map((h) => {
+                    const color = roleColor(h.roleId);
+                    const soft = roleSoftBg(h.roleId);
+                    const isReview =
+                      h.roleId === 'code_review' ||
+                      h.roleId === 'security_auditor' ||
+                      h.roleId === 'accessibility_auditor';
+                    return (
                       <button
+                        key={h.roleId}
                         type="button"
-                        onClick={() =>
-                          void submit(
-                            undefined,
-                            'Review the changes just made for bugs, race conditions, and missing tests.',
-                            'code_review'
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--violet-soft)] text-[var(--violet)] text-[12px] font-medium hover:opacity-85 transition-opacity cursor-pointer"
+                        onClick={() => void submit(undefined, h.prompt, h.roleId)}
+                        style={{ backgroundColor: soft, color }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] font-medium hover:opacity-85 transition-opacity cursor-pointer"
                       >
-                        <ShieldCheck className="w-3.5 h-3.5" />
-                        <span>Hand off to Code Review</span>
+                        {isReview ? (
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                        ) : (
+                          <Terminal className="w-3.5 h-3.5" />
+                        )}
+                        <span>{h.label}</span>
                         <ArrowRight className="w-3 h-3" />
                       </button>
-                    )}
-                  {allRoles.some((r) => r.id === 'software_engineer') &&
-                    lastReply.role_id === 'code_review' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void submit(
-                            undefined,
-                            'Fix the review findings above with minimal, tested changes.',
-                            'software_engineer'
-                          )
-                        }
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--accent-soft)] text-[var(--accent)] text-[12px] font-medium hover:opacity-85 transition-opacity cursor-pointer"
-                      >
-                        <Terminal className="w-3.5 h-3.5" />
-                        <span>Fix with Software Engineer</span>
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    )}
+                    );
+                  })}
                 </div>
               )}
 
-              {(running || runningRole) && !streamingText && (
+              {(running || runningRoles.length > 0) && !streamingText && (
                 <div className="inline-flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)] animate-in">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
                   <span>
-                    {runningRole
-                      ? `${runningRole.name}${runningRole.activity ? ` · ${runningRole.activity}` : '…'}`
-                      : 'Thinking…'}
+                    {runningRoles.length > 1
+                      ? `${runningRoles.map((r) => r.name).join(' · ')} working in parallel…`
+                      : runningRole
+                        ? `${runningRole.name}${runningRole.activity ? ` · ${runningRole.activity}` : '…'}`
+                        : 'Thinking…'}
                   </span>
                   {elapsedSec > 0 && (
                     <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
@@ -1335,7 +1444,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
 
           <div className="shrink-0 px-6 pb-4 pt-2 bg-[var(--bg-canvas)]/92 backdrop-blur-md">
-            <div className="max-w-[740px] mx-auto space-y-2">
+            <div className="w-full max-w-[760px] mx-auto space-y-2">
               {gitDirty > 0 && (
                 <div className="flex items-center justify-between gap-3 px-3.5 py-1.5 rounded-lg bg-[var(--bg-surface)]/80 border border-[var(--border-subtle)] text-[12px]">
                   <button

@@ -121,4 +121,5 @@ type RunningWorker struct {
 	TeamID string `json:"team_id"`
 	RoleID string `json:"role_id"`
 	Name   string `json:"name"`
+	Task   string `json:"task,omitempty"`
 }

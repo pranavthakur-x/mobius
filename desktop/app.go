@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
@@ -10,7 +12,7 @@ import (
 )
 
 // Version is overridden at build time via -ldflags "-X main.Version=vX.Y.Z".
-var Version = "v0.2.0"
+var Version = "v0.2.1"
 
 // App binds Mobius's native multi-agent workbench service to the Wails UI.
 type App struct {
@@ -152,8 +154,26 @@ func (a *App) PickWorkDir() (string, error) {
 	if a.ctx == nil {
 		return "", fmt.Errorf("app not ready")
 	}
+	defaultDir := a.workDir
+	if s, err := a.svc(); err == nil {
+		if snap := s.Snapshot(); snap.WorkDir != "" {
+			defaultDir = snap.WorkDir
+		}
+	}
+	if defaultDir != "" {
+		if parent := filepath.Dir(defaultDir); parent != "" && parent != defaultDir {
+			if info, err := os.Stat(parent); err == nil && info.IsDir() {
+				defaultDir = parent
+			}
+		}
+	}
+	if defaultDir == "" {
+		defaultDir, _ = os.UserHomeDir()
+	}
 	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
-		Title: "Select Mobius Working Directory",
+		Title:                "Add Project Folder",
+		DefaultDirectory:     defaultDir,
+		CanCreateDirectories: true,
 	})
 }
 

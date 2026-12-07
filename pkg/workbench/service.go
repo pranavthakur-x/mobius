@@ -37,6 +37,11 @@ type roleLiveStatus struct {
 	activity string
 }
 
+type pendingDispatch struct {
+	rt        Runtime
+	wireInput string
+}
+
 // Service adapts Mobius's live multi-agent runtime for desktop (Wails) and web UIs.
 type Service struct {
 	roleStore   *roles.Store
@@ -63,6 +68,7 @@ type Service struct {
 	timelines       map[string][]TimelineItem                // chatID -> live structured items
 	directives      map[string]map[string][]string           // chatID -> teamID -> directives
 	activeRuns      map[string]map[string]context.CancelFunc // chatID -> runID -> cancel
+	pendingMsgs     map[string][]pendingDispatch             // chatID -> FIFO messages paused while a role is working
 	chatSubs        map[string]context.CancelFunc            // chatID -> refcounted runtime hook cancel
 
 	subsMu      sync.RWMutex
@@ -91,7 +97,7 @@ func NewService(rt Runtime, app *cli.App, roleStore *roles.Store, opts Options) 
 	}
 	version := strings.TrimSpace(opts.Version)
 	if version == "" {
-		version = "v0.2.0"
+		version = "v0.2.1"
 	}
 
 	activeChat := ""
@@ -155,6 +161,7 @@ func NewService(rt Runtime, app *cli.App, roleStore *roles.Store, opts Options) 
 		timelines:       make(map[string][]TimelineItem),
 		directives:      make(map[string]map[string][]string),
 		activeRuns:      make(map[string]map[string]context.CancelFunc),
+		pendingMsgs:     make(map[string][]pendingDispatch),
 		chatSubs:        make(map[string]context.CancelFunc),
 		subscribers:     make(map[uint64]chan WorkbenchEvent),
 	}
@@ -825,9 +832,15 @@ func (s *Service) recordInlineDirective(rt Runtime, chatID, input string) {
 	s.mu.Unlock()
 }
 
+func isLiveSteerInput(input string) bool {
+	lower := strings.ToLower(strings.TrimSpace(input))
+	return strings.HasPrefix(lower, "steer ") || strings.HasPrefix(lower, "tell ")
+}
+
 // SendMessage dispatches user input to Mobius's orchestrator (or a directly targeted role).
-// Supports parallel workers, in-flight steering (`steer`/`tell`), and queued follow-ups
-// without cancelling already running agents.
+// While a role is actively working in chatID, new messages are paused in a per-chat FIFO queue
+// until the active run completes, whereas explicit `steer`/`tell` directives bypass the queue
+// to guide the running worker without cancelling it.
 func (s *Service) SendMessage(_ context.Context, req SendMessageRequest) error {
 	input := strings.TrimSpace(req.Input)
 	if input == "" {
@@ -897,10 +910,20 @@ func (s *Service) SendMessage(_ context.Context, req SendMessageRequest) error {
 		return nil
 	}
 
+	s.mu.Lock()
+	if !isLiveSteerInput(input) && len(s.activeRuns[chatID]) > 0 {
+		s.pendingMsgs[chatID] = append(s.pendingMsgs[chatID], pendingDispatch{
+			rt:        rt,
+			wireInput: wireInput,
+		})
+		s.mu.Unlock()
+		s.emit(WorkbenchEvent{Type: "workspace_updated", ChatID: chatID})
+		return nil
+	}
+
 	runID := id.NewID("run")
 	runCtx, cancel := context.WithCancel(context.Background())
 
-	s.mu.Lock()
 	if s.activeRuns[chatID] == nil {
 		s.activeRuns[chatID] = make(map[string]context.CancelFunc)
 	}
@@ -929,6 +952,15 @@ func (s *Service) SendMessage(_ context.Context, req SendMessageRequest) error {
 }
 
 func (s *Service) finishRun(rt Runtime, chatID, runID string, cancel context.CancelFunc) {
+	var (
+		unsub       context.CancelFunc
+		nextItem    *pendingDispatch
+		nextRunID   string
+		nextCtx     context.Context
+		nextCancel  context.CancelFunc
+		needNextSub bool
+	)
+
 	s.mu.Lock()
 	if runs := s.activeRuns[chatID]; runs != nil {
 		delete(runs, runID)
@@ -936,10 +968,23 @@ func (s *Service) finishRun(rt Runtime, chatID, runID string, cancel context.Can
 			delete(s.activeRuns, chatID)
 		}
 	}
-	var unsub context.CancelFunc
 	if len(s.activeRuns[chatID]) == 0 {
-		unsub = s.chatSubs[chatID]
-		delete(s.chatSubs, chatID)
+		if queue := s.pendingMsgs[chatID]; len(queue) > 0 {
+			item := queue[0]
+			if len(queue) == 1 {
+				delete(s.pendingMsgs, chatID)
+			} else {
+				s.pendingMsgs[chatID] = queue[1:]
+			}
+			nextItem = &item
+			nextRunID = id.NewID("run")
+			nextCtx, nextCancel = context.WithCancel(context.Background())
+			s.activeRuns[chatID] = map[string]context.CancelFunc{nextRunID: nextCancel}
+			needNextSub = s.chatSubs[chatID] == nil
+		} else {
+			unsub = s.chatSubs[chatID]
+			delete(s.chatSubs, chatID)
+		}
 	}
 	s.mu.Unlock()
 
@@ -951,6 +996,22 @@ func (s *Service) finishRun(rt Runtime, chatID, runID string, cancel context.Can
 	bd := s.contextBreakdown(rt, chatID, "")
 	s.emit(WorkbenchEvent{Type: "context_updated", ChatID: chatID, Context: &bd})
 	s.emit(WorkbenchEvent{Type: "workspace_updated", ChatID: chatID})
+
+	if nextItem != nil {
+		if needNextSub {
+			sub := nextItem.rt.Subscribe(chatID, func(ev tui.LiveEvent) {
+				s.forwardLiveEvent(chatID, ev)
+			})
+			s.mu.Lock()
+			if s.chatSubs[chatID] == nil {
+				s.chatSubs[chatID] = sub
+			} else {
+				sub()
+			}
+			s.mu.Unlock()
+		}
+		go s.executeDispatch(nextItem.rt, nextCtx, nextCancel, chatID, nextRunID, nextItem.wireInput)
+	}
 }
 
 func (s *Service) executeDispatch(rt Runtime, runCtx context.Context, cancel context.CancelFunc, chatID, runID, input string) {
@@ -1233,12 +1294,13 @@ func (s *Service) roleDisplayName(roleID string) string {
 	return roleID
 }
 
-// CancelRun stops all in-flight runs in chatID.
+// CancelRun stops all in-flight runs in chatID and clears queued dispatches.
 func (s *Service) CancelRun(chatID string) error {
 	s.mu.Lock()
 	if chatID == "" {
 		chatID = s.activeChatID
 	}
+	delete(s.pendingMsgs, chatID)
 	runs := s.activeRuns[chatID]
 	if len(runs) == 0 {
 		s.mu.Unlock()

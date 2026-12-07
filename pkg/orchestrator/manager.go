@@ -8,33 +8,38 @@ import (
 	"strings"
 	"sync"
 
+	"mobius/internal/redact"
 	"mobius/pkg/agent"
 	"mobius/pkg/roles"
 	"mobius/pkg/session"
 	"mobius/pkg/tools"
 )
 
+const maxRunningTaskRunes = 220
+
 // Manager owns teams, workers, and per-role claims for one workspace.
 type Manager struct {
-	mu      sync.Mutex
-	teams   map[string]*Team
-	order   []string
-	claims  map[claimKey]chan struct{} // nil while running, closed on release after finalization
-	store   *roles.Store
-	factory AgentFactory
-	model   ModelSpec
-	base    *tools.Registry
+	mu         sync.Mutex
+	teams      map[string]*Team
+	order      []string
+	claims     map[claimKey]chan struct{} // nil while running, closed on release after finalization
+	claimTasks map[claimKey]string        // bounded redacted summary of the active task per claimed slot
+	store      *roles.Store
+	factory    AgentFactory
+	model      ModelSpec
+	base       *tools.Registry
 }
 
 func newManager(store *roles.Store, base *tools.Registry, model ModelSpec, factory AgentFactory) *Manager {
 	return &Manager{
-		teams:   make(map[string]*Team),
-		order:   nil,
-		claims:  make(map[claimKey]chan struct{}),
-		store:   store,
-		factory: factory,
-		model:   model,
-		base:    base,
+		teams:      make(map[string]*Team),
+		order:      nil,
+		claims:     make(map[claimKey]chan struct{}),
+		claimTasks: make(map[claimKey]string),
+		store:      store,
+		factory:    factory,
+		model:      model,
+		base:       base,
 	}
 }
 
@@ -126,13 +131,15 @@ func (m *Manager) RunningWorkers() []RunningWorker {
 			continue
 		}
 		for _, w := range team.workers {
-			if finalizing, busy := m.claims[claimKey{teamID: team.ID, roleID: w.RoleID}]; !busy || finalizing != nil {
+			key := claimKey{teamID: team.ID, roleID: w.RoleID}
+			if finalizing, busy := m.claims[key]; !busy || finalizing != nil {
 				continue
 			}
 			out = append(out, RunningWorker{
 				TeamID: team.ID,
 				RoleID: w.RoleID,
 				Name:   w.Name,
+				Task:   m.claimTasks[key],
 			})
 		}
 	}
@@ -251,13 +258,24 @@ func (m *Manager) TryClaimOrPushNote(teamID, roleID string, ag *agent.Agent, not
 // TryClaimOrPushNoteContext behaves like TryClaimOrPushNote while honoring ctx
 // if the target worker slot is finalizing a previous run.
 func (m *Manager) TryClaimOrPushNoteContext(ctx context.Context, teamID, roleID string, ag *agent.Agent, note string) (bool, error) {
+	return m.TryClaimWithTaskOrPushNoteContext(ctx, teamID, roleID, "", ag, note)
+}
+
+// TryClaimWithTaskOrPushNoteContext claims the worker slot (recording a bounded,
+// redacted summary of taskSummary for <running_workers>), or enqueues note on the
+// live agent when the slot is already busy.
+func (m *Manager) TryClaimWithTaskOrPushNoteContext(ctx context.Context, teamID, roleID, taskSummary string, ag *agent.Agent, note string) (bool, error) {
 	key := claimKey{teamID: teamID, roleID: roleID}
+	summary := summarizeRunningTask(taskSummary)
 	for {
 		m.mu.Lock()
 		finalizing, busy := m.claims[key]
 		switch {
 		case !busy:
 			m.claims[key] = nil
+			if summary != "" {
+				m.claimTasks[key] = summary
+			}
 			m.mu.Unlock()
 			return true, nil
 		case finalizing == nil:
@@ -274,6 +292,15 @@ func (m *Manager) TryClaimOrPushNoteContext(ctx context.Context, teamID, roleID 
 			return false, ctx.Err()
 		}
 	}
+}
+
+func summarizeRunningTask(raw string) string {
+	clean := strings.Join(strings.Fields(redact.Redact(raw)), " ")
+	runes := []rune(clean)
+	if len(runes) <= maxRunningTaskRunes {
+		return clean
+	}
+	return string(runes[:maxRunningTaskRunes-1]) + "…"
 }
 
 // FinishWorkerRun releases the worker claim unless the agent still has pending notes.
@@ -302,6 +329,7 @@ func (m *Manager) Release(teamID, roleID string) {
 		close(finalizing)
 	}
 	delete(m.claims, key)
+	delete(m.claimTasks, key)
 }
 
 // IsClaimed reports whether a worker slot is busy.

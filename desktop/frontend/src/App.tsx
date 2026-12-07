@@ -3,13 +3,14 @@ import { Loader2 } from 'lucide-react';
 import type {
   ActiveView,
   ContextBreakdown,
+  GitFile,
   RightPaneTab,
   SettingsSection,
   Snapshot,
   TimelineItem,
   WorkbenchEvent,
 } from './types/workbench';
-import { transport } from './lib/transport';
+import { isWailsDesktop, transport } from './lib/transport';
 import { useTheme } from './lib/theme';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
@@ -24,6 +25,14 @@ import { ResizeHandle } from './components/ResizeHandle';
 import { CommandPalette } from './components/CommandPalette';
 import { QuickOpenModal } from './components/QuickOpenModal';
 import { StartupSplash } from './components/StartupSplash';
+
+function buildReviewChangesPrompt(files: GitFile[]): string {
+  const base = 'Review my current uncommitted git changes for bugs, race conditions, and missing tests.';
+  if (!files || files.length === 0) return base;
+  const shown = files.slice(0, 20).map((f) => `- ${f.path} (${f.status})`);
+  const more = files.length > shown.length ? `\n- …and ${files.length - shown.length} more files` : '';
+  return `${base}\n\nChanged files (${files.length}):\n${shown.join('\n')}${more}\n\nInspect only the relevant changed files above and deliver your verdict.`;
+}
 
 function readStoredWidth(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -79,6 +88,9 @@ export const App: React.FC = () => {
   }, [rightPaneWidth]);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
+  const [addProjectOpen, setAddProjectOpen] = useState(false);
+  const [addProjectPath, setAddProjectPath] = useState('');
+  const [addingProject, setAddingProject] = useState(false);
   const [externalOpenFile, setExternalOpenFile] = useState<{
     path: string;
     line?: number;
@@ -415,29 +427,51 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAddProject = async () => {
-    const picked = await transport.pickWorkDir();
-    if (picked) {
-      try {
-        const pf = await transport.addProject(picked);
-        await transport.setWorkDir(pf.path);
-        await refreshAll();
-        showToast(`Added project: ${pf.name}`);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Unable to add project folder');
-      }
-      return;
+  const submitProjectPath = async (rawPath: string) => {
+    const clean = rawPath.trim();
+    if (!clean || addingProject) return;
+    setAddingProject(true);
+    try {
+      const pf = await transport.addProject(clean);
+      await transport.setWorkDir(pf.path);
+      setAddProjectOpen(false);
+      setAddProjectPath('');
+      await refreshAll();
+      showToast(`Added project: ${pf.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to add project folder');
+    } finally {
+      setAddingProject(false);
     }
-    openSettings('workspace');
+  };
+
+  const handleAddProject = async () => {
+    if (isWailsDesktop()) {
+      try {
+        const picked = await transport.pickWorkDir();
+        if (!picked) {
+          // User cancelled the native folder chooser — stay on the current view.
+          return;
+        }
+        await submitProjectPath(picked);
+        return;
+      } catch {
+        // Fall through to inline folder modal if native dialog fails.
+      }
+    }
+    setAddProjectPath(snapshot?.work_dir || '');
+    setAddProjectOpen(true);
   };
 
   const handleSteerLive = async (directive: string, targetRoleId?: string) => {
     if (!snapshot) return;
-    // Automatically pick the live running team, or the targeted role's team, or the first active team.
-    let team =
+    // Always steer the currently working agent's team first so steering reaches the active worker.
+    const runningTeam = snapshot.teams.find((t) => t.roles.some((r) => r.state === 'running'));
+    const runningRole = runningTeam?.roles.find((r) => r.state === 'running');
+    const team =
+      runningTeam ||
       (targetRoleId &&
         snapshot.teams.find((t) => t.roles.some((r) => r.id === targetRoleId))) ||
-      snapshot.teams.find((t) => t.roles.some((r) => r.state === 'running')) ||
       snapshot.teams[0];
     if (!team) {
       await handleSend(directive, targetRoleId);
@@ -449,10 +483,10 @@ export const App: React.FC = () => {
         team_id: team.id,
         directive,
       });
-      showToast(`Steered ${team.name} team`);
+      showToast(runningRole ? `Steered ${runningRole.name}` : `Steered ${team.name} team`);
       await refreshAll();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Unable to steer team');
+      showToast(err instanceof Error ? err.message : 'Unable to steer active agent');
     }
   };
 
@@ -576,7 +610,7 @@ export const App: React.FC = () => {
                 onOpenChangesPane={() => openRightPane('changes')}
                 onReviewChanges={() =>
                   void handleSend(
-                    'Review my current uncommitted git changes for bugs, race conditions, and missing tests.',
+                    buildReviewChangesPrompt(snapshot.git_files ?? []),
                     'code_review'
                   )
                 }
@@ -692,7 +726,7 @@ export const App: React.FC = () => {
                 setRightPaneExpanded(false);
                 setActiveView('chat');
                 void handleSend(
-                  'Review my current uncommitted git changes for bugs, race conditions, and missing tests.',
+                  buildReviewChangesPrompt(snapshot.git_files ?? []),
                   'code_review'
                 );
               }}
@@ -764,6 +798,60 @@ export const App: React.FC = () => {
           setExternalOpenFile({ path: relPath, token: Date.now() });
         }}
       />
+
+      {addProjectOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+          onClick={() => !addingProject && setAddProjectOpen(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitProjectPath(addProjectPath);
+            }}
+            className="w-full max-w-md rounded-xl bg-[var(--bg-surface)] border border-[var(--border-strong)] p-4 space-y-3.5 animate-in"
+            style={{ boxShadow: 'var(--shadow-float)' }}
+          >
+            <div className="space-y-1">
+              <h2 className="text-[14px] font-semibold text-[var(--text-strong)]">
+                Add Project Folder
+              </h2>
+              <p className="text-[12px] text-[var(--text-secondary)]">
+                Enter an absolute folder path to add it to your Projects list.
+              </p>
+            </div>
+            <input
+              type="text"
+              autoFocus
+              value={addProjectPath}
+              onChange={(e) => setAddProjectPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !addingProject) setAddProjectOpen(false);
+              }}
+              placeholder="/path/to/your/project"
+              className="w-full px-3 py-2 rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-strong)] text-[13px] font-mono text-[var(--text-primary)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={addingProject}
+                onClick={() => setAddProjectOpen(false)}
+                className="px-3 py-1.5 rounded-lg text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!addProjectPath.trim() || addingProject}
+                className="px-3.5 py-1.5 rounded-lg bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-[var(--accent-fg)] text-[12px] font-semibold transition-colors cursor-pointer"
+              >
+                {addingProject ? 'Adding…' : 'Add Folder'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {toast && (
         <div

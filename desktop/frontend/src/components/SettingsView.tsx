@@ -482,12 +482,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   [
                     {
                       id: 'dark',
-                      label: 'Black',
+                      label: 'Graphite',
                       sub: 'Dark mode',
                       icon: <Moon className="w-3.5 h-3.5" />,
-                      floor: '#000000',
-                      sheet: '#09090b',
-                      border: 'rgba(255,255,255,0.12)',
+                      floor: '#121214',
+                      sheet: '#18181b',
+                      border: 'rgba(255,255,255,0.14)',
                     },
                     {
                       id: 'light',
@@ -503,9 +503,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       label: 'System',
                       sub: 'Match OS',
                       icon: <Monitor className="w-3.5 h-3.5" />,
-                      floor: 'linear-gradient(135deg, #f2f4f8 50%, #000000 50%)',
-                      sheet: 'linear-gradient(135deg, #ffffff 50%, #09090b 50%)',
-                      border: '#60606a',
+                      floor: 'linear-gradient(135deg, #f2f4f8 50%, #121214 50%)',
+                      sheet: 'linear-gradient(135deg, #ffffff 50%, #18181b 50%)',
+                      border: '#6e6e7a',
                     },
                   ] as const
                 ).map((opt) => {

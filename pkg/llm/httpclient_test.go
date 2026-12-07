@@ -2,6 +2,8 @@ package llm
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +28,9 @@ func TestNewHTTPClientHardenedDefaults(t *testing.T) {
 	}
 	if tr.TLSHandshakeTimeout != 10*time.Second {
 		t.Fatalf("TLSHandshakeTimeout = %v, want 10s", tr.TLSHandshakeTimeout)
+	}
+	if tr.ResponseHeaderTimeout != 45*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 45s", tr.ResponseHeaderTimeout)
 	}
 	if tr.ExpectContinueTimeout != 1*time.Second {
 		t.Fatalf("ExpectContinueTimeout = %v, want 1s", tr.ExpectContinueTimeout)
@@ -102,5 +107,24 @@ func TestProvidersBoundErrorBodiesOnNon200(t *testing.T) {
 		if len(err.Error()) > maxErrorBodyBytes+128 {
 			t.Fatalf("%s Generate error body was not bounded: len=%d", p.Name(), len(err.Error()))
 		}
+	}
+}
+
+func TestReadSSEIdleTimeoutAbortsStalledStream(t *testing.T) {
+	orig := sseIdleTimeout
+	sseIdleTimeout = 40 * time.Millisecond
+	t.Cleanup(func() { sseIdleTimeout = orig })
+
+	pr, pw := io.Pipe()
+	defer pw.Close()
+
+	start := time.Now()
+	err := readSSE(context.Background(), pr, func(_, _ string) error { return nil })
+	elapsed := time.Since(start)
+	if !errors.Is(err, ErrStreamIdle) {
+		t.Fatalf("readSSE err = %v, want ErrStreamIdle", err)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("readSSE took %v, expected prompt idle abort", elapsed)
 	}
 }

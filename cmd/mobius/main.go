@@ -18,7 +18,7 @@ import (
 	"github.com/joho/godotenv"
 )
 
-var Version = "v0.2.0"
+var Version = "v0.2.1"
 
 func printUsage() {
 	fmt.Printf(`mobius %s — High-Performance AI Agent Harness in Go

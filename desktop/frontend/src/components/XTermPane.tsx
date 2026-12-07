@@ -13,27 +13,27 @@ interface XTermPaneProps {
 }
 
 const DARK_THEME = {
-  background: '#060608',
-  foreground: '#c9c9d0',
+  background: '#131316',
+  foreground: '#d4d4dc',
   cursor: '#7fa6ff',
-  cursorAccent: '#060608',
+  cursorAccent: '#131316',
   selectionBackground: 'rgba(127, 166, 255, 0.26)',
-  black: '#111113',
+  black: '#18181b',
   red: '#f07575',
   green: '#4ade80',
   yellow: '#f3ba54',
   blue: '#7fa6ff',
   magenta: '#b197fc',
   cyan: '#7fd4f5',
-  white: '#c9c9d0',
-  brightBlack: '#60606a',
+  white: '#d4d4dc',
+  brightBlack: '#6e6e7a',
   brightRed: '#f59292',
   brightGreen: '#7ee2a8',
   brightYellow: '#f7cf7c',
   brightBlue: '#9ec0ff',
   brightMagenta: '#c8b3ff',
   brightCyan: '#9fe2fa',
-  brightWhite: '#e4e4e7',
+  brightWhite: '#ececf0',
 };
 
 const LIGHT_THEME = {

@@ -186,7 +186,7 @@ func testFactory(provider llm.Provider) AgentFactory {
 	}
 }
 
-func newTestWorkspace(t *testing.T, provider *recordingProvider) *Workspace {
+func newTestWorkspace(t *testing.T, provider llm.Provider) *Workspace {
 	t.Helper()
 	store, err := roles.Open(context.Background(), "roles")
 	if err != nil {
@@ -956,5 +956,205 @@ func TestHelpCommand(t *testing.T) {
 	help := HelpText()
 	if !strings.Contains(help, "/help") || !strings.Contains(help, "/teams") || !strings.Contains(help, "Navigation & Shortcuts") {
 		t.Fatalf("help text missing expected commands: %s", help)
+	}
+}
+
+type concurrentRoutingProvider struct {
+	mu          sync.Mutex
+	orchReplies []string
+	orchReqs    []*llm.ChatRequest
+	seStarted   chan struct{}
+	seOnce      sync.Once
+	releaseSE   chan struct{}
+	seCalls     atomic.Int32
+	crCalls     atomic.Int32
+}
+
+func (p *concurrentRoutingProvider) Name() string { return "concurrent-routing" }
+
+func (p *concurrentRoutingProvider) Generate(ctx context.Context, req *llm.ChatRequest) (*llm.ChatResponse, error) {
+	if len(req.Tools) == 0 {
+		p.mu.Lock()
+		idx := len(p.orchReqs)
+		cp := &llm.ChatRequest{
+			Model:   req.Model,
+			Message: append([]llm.Message(nil), req.Message...),
+		}
+		p.orchReqs = append(p.orchReqs, cp)
+		reply := ""
+		if idx < len(p.orchReplies) {
+			reply = p.orchReplies[idx]
+		}
+		p.mu.Unlock()
+		return &llm.ChatResponse{Content: reply}, nil
+	}
+
+	sys := ""
+	if len(req.Message) > 0 {
+		sys = req.Message[0].Content
+	}
+	if strings.Contains(sys, "Software Engineer") {
+		callNum := p.seCalls.Add(1)
+		if callNum == 1 {
+			p.seOnce.Do(func() { close(p.seStarted) })
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-p.releaseSE:
+			}
+		}
+		return &llm.ChatResponse{Content: "se-done"}, nil
+	}
+
+	p.crCalls.Add(1)
+	return &llm.ChatResponse{Content: "cr-parallel-done"}, nil
+}
+
+func TestRunningWorkerIncludesActiveTaskAndRoutesParallelOrFollowUp(t *testing.T) {
+	chdirModuleRoot(t)
+	provider := &concurrentRoutingProvider{
+		orchReplies: []string{
+			`{"think":"coding task","action":"delegate","reply":"","team_id":"engineering","role_id":"software_engineer","task":"Implement OAuth login flow using token sk-secret1234567890"}`,
+			`{"think":"continues software engineer job","action":"delegate","reply":"","team_id":"engineering","role_id":"software_engineer","task":"Also support PKCE in that OAuth login flow"}`,
+			`{"think":"independent review for another role","action":"delegate","reply":"","team_id":"engineering","role_id":"code_review","task":"Review pkg/auth for security issues"}`,
+		},
+		seStarted: make(chan struct{}),
+		releaseSE: make(chan struct{}),
+	}
+	ws := newTestWorkspace(t, provider)
+	ctx := context.Background()
+
+	// Turn 1: delegates to software_engineer and stays running in background.
+	res1, err := ws.Handle(ctx, "implement oauth login", DispatchAsync)
+	if err != nil {
+		t.Fatalf("turn 1 Handle: %v", err)
+	}
+	if res1.RoleID != "software_engineer" || res1.Done == nil {
+		t.Fatalf("expected async software_engineer delegation, got %+v", res1)
+	}
+	<-provider.seStarted
+
+	running := ws.manager.RunningWorkers()
+	if len(running) != 1 {
+		t.Fatalf("expected 1 running worker, got %+v", running)
+	}
+	if running[0].RoleID != "software_engineer" || !strings.Contains(running[0].Task, "Implement OAuth login flow") {
+		t.Fatalf("expected active task summary on running worker, got %+v", running[0])
+	}
+	if strings.Contains(running[0].Task, "sk-secret1234567890") {
+		t.Fatalf("secret leaked into running worker task: %q", running[0].Task)
+	}
+
+	// Turn 2 (while software_engineer is running): follow-up for same worker queues a mid-run note.
+	res2, err := ws.Handle(ctx, "also support PKCE", DispatchAsync)
+	if err != nil {
+		t.Fatalf("turn 2 Handle: %v", err)
+	}
+	if res2.RoleID != "software_engineer" || res2.Done != nil {
+		t.Fatalf("expected queued follow-up on busy software_engineer (Done==nil), got %+v", res2)
+	}
+	if !strings.Contains(res2.Reply, "Queued follow-up") {
+		t.Fatalf("expected queued follow-up reply, got %q", res2.Reply)
+	}
+
+	// Verify Decide received software_engineer's active task in <running_workers>.
+	provider.mu.Lock()
+	turn2Body := provider.orchReqs[1].Message[1].Content
+	provider.mu.Unlock()
+	if !strings.Contains(turn2Body, "<running_workers>") || !strings.Contains(turn2Body, "Implement OAuth login flow") {
+		t.Fatalf("turn 2 orchestrator prompt missing running worker active task:\n%s", turn2Body)
+	}
+
+	// Turn 3 (while software_engineer is STILL running): different role runs immediately in parallel.
+	res3, err := ws.Handle(ctx, "review pkg/auth for security issues", DispatchAsync)
+	if err != nil {
+		t.Fatalf("turn 3 Handle: %v", err)
+	}
+	if res3.RoleID != "code_review" || res3.Done == nil {
+		t.Fatalf("expected parallel code_review delegation, got %+v", res3)
+	}
+	select {
+	case crOut := <-res3.Done:
+		if crOut.Err != nil || crOut.Reply != "cr-parallel-done" {
+			t.Fatalf("unexpected parallel code_review result: %+v", crOut)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("code_review did not finish in parallel while software_engineer was blocked")
+	}
+
+	// Release software_engineer and verify it processes the queued Turn 2 follow-up note.
+	close(provider.releaseSE)
+	select {
+	case seOut := <-res1.Done:
+		if seOut.Err != nil {
+			t.Fatalf("software_engineer error: %v", seOut.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for software_engineer to finish")
+	}
+
+	if provider.seCalls.Load() < 2 {
+		t.Fatalf("expected software_engineer to run continuation for pushed follow-up note, calls=%d", provider.seCalls.Load())
+	}
+	seWorker, _ := ws.manager.WorkerFor("engineering", "software_engineer")
+	foundPKCE := false
+	for _, msg := range seWorker.Session.Context.Messages() {
+		if strings.Contains(msg.Content, "PKCE") {
+			foundPKCE = true
+			break
+		}
+	}
+	if !foundPKCE {
+		t.Fatal("software_engineer conversation missing mid-run PKCE follow-up note")
+	}
+	if got := ws.manager.RunningWorkers(); len(got) != 0 {
+		t.Fatalf("expected no running workers after completion, got %+v", got)
+	}
+}
+
+func TestDecideWithWorkspaceIncludesBoundedLayout(t *testing.T) {
+	chdirModuleRoot(t)
+	tmp := t.TempDir()
+	for _, rel := range []string{
+		"services/auth",
+		"services/billing",
+		"web/app",
+		".git/objects",
+		".mobius/runs",
+		"node_modules/react",
+		"dist/assets",
+	} {
+		if err := os.MkdirAll(filepath.Join(tmp, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	provider := &recordingProvider{
+		replies: []string{
+			`{"think":"broad repo review without service target; clarify first","action":"reply","reply":"Which service would you like reviewed: services/auth, services/billing, or web/app?","team_id":"","role_id":"","task":""}`,
+		},
+	}
+	ws := newTestWorkspace(t, provider)
+	dec, err := ws.DecideWithWorkspace(context.Background(), "can you do a small review about this repo", tmp)
+	if err != nil {
+		t.Fatalf("DecideWithWorkspace: %v", err)
+	}
+	if dec.Action != "reply" {
+		t.Fatalf("Action = %q, want reply", dec.Action)
+	}
+	req := provider.lastOrchestratorRequest()
+	if req == nil {
+		t.Fatal("missing orchestrator request")
+	}
+	body := req.Message[1].Content
+	for _, want := range []string{"<workspace_layout>", "services/auth", "services/billing", "web/app"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("orchestrator prompt missing %q:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{".git", ".mobius", "node_modules", "dist"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("orchestrator <workspace_layout> leaked skipped dir %q:\n%s", forbidden, body)
+		}
 	}
 }

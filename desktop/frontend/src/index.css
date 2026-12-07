@@ -72,58 +72,58 @@
   }
 
   /* =====================================================================
-     DARK THEME — Mobius Pitch Black (OLED Black + Soft Low-Glare Text)
-     Floor (#000000) -> Canvas (#09090b) -> Surface (#111113) -> Elevated (#18181b)
+     DARK THEME — Mobius Layered Graphite (Distinct Neutral Dark Shades)
+     Floor/Sidebar (#121214) -> Canvas (#18181b) -> Surface (#202024) -> Elevated (#28282e)
      ===================================================================== */
   [data-theme="dark"] {
     color-scheme: dark;
-    --bg-app: #000000;
-    --bg-canvas: #09090b;
-    --bg-surface: #111113;
-    --bg-surface-2: #18181b;
-    --bg-hover: rgba(255, 255, 255, 0.055);
-    --bg-active: rgba(127, 166, 255, 0.12);
-    --bg-code: #060608;
-    --bg-code-header: #101012;
+    --bg-app: #121214;
+    --bg-canvas: #18181b;
+    --bg-surface: #202024;
+    --bg-surface-2: #28282e;
+    --bg-hover: rgba(255, 255, 255, 0.06);
+    --bg-active: rgba(127, 166, 255, 0.13);
+    --bg-code: #131316;
+    --bg-code-header: #1c1c21;
 
-    --border-subtle: rgba(255, 255, 255, 0.08);
-    --border-strong: rgba(255, 255, 255, 0.15);
+    --border-subtle: rgba(255, 255, 255, 0.085);
+    --border-strong: rgba(255, 255, 255, 0.16);
 
-    /* Soft off-white tiers — comfortable long-form reading on pitch black */
-    --text-strong: #e4e4e7;
-    --text-primary: #c9c9d0;
-    --text-secondary: #8e8e98;
-    --text-muted: #60606a;
-    --text-code-inline: #9ec0ff;
+    /* Soft off-white tiers — comfortable long-form reading on layered graphite */
+    --text-strong: #ececf0;
+    --text-primary: #d4d4dc;
+    --text-secondary: #9a9aa6;
+    --text-muted: #6e6e7a;
+    --text-code-inline: #a3c2ff;
 
     /* Primary CTA: Soft brushed silver (no stark white glare) */
-    --action-bg: #d4d4d8;
-    --action-hover: #e4e4e7;
-    --action-fg: #09090b;
+    --action-bg: #dcdce2;
+    --action-hover: #ececf0;
+    --action-fg: #121214;
 
     /* Signature Accent: Calm Periwinkle / Steel Indigo */
     --accent: #7fa6ff;
     --accent-hover: #96b7ff;
-    --accent-soft: rgba(127, 166, 255, 0.12);
-    --accent-border: rgba(127, 166, 255, 0.28);
-    --accent-fg: #050507;
+    --accent-soft: rgba(127, 166, 255, 0.13);
+    --accent-border: rgba(127, 166, 255, 0.3);
+    --accent-fg: #0d0e12;
 
     /* Desaturated functional semantics */
     --emerald: #4ade80;
-    --emerald-soft: rgba(74, 222, 128, 0.11);
+    --emerald-soft: rgba(74, 222, 128, 0.12);
     --violet: #b197fc;
-    --violet-soft: rgba(177, 151, 252, 0.12);
+    --violet-soft: rgba(177, 151, 252, 0.13);
     --amber: #f3ba54;
-    --amber-soft: rgba(243, 186, 84, 0.12);
+    --amber-soft: rgba(243, 186, 84, 0.13);
     --danger: #f07575;
-    --danger-soft: rgba(240, 117, 117, 0.12);
+    --danger-soft: rgba(240, 117, 117, 0.13);
 
-    --shadow-sheet: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 0 0 1px var(--border-subtle);
-    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 1px 3px rgba(0, 0, 0, 0.5);
-    --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 24px 64px rgba(0, 0, 0, 0.8);
+    --shadow-sheet: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 0 0 1px var(--border-subtle);
+    --shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 2px 6px rgba(0, 0, 0, 0.35);
+    --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 64px rgba(0, 0, 0, 0.65);
 
-    /* Syntax highlighting (Dark — calm pastel palette on black) */
-    --hl-comment: #666672;
+    /* Syntax highlighting (Dark — calm pastel palette on dark graphite) */
+    --hl-comment: #6e6e7a;
     --hl-keyword: #c4a7fa;
     --hl-string: #81dfa8;
     --hl-number: #f5b97d;
@@ -132,13 +132,13 @@
     --hl-attr: #7fd4f5;
 
     /* Code Diff Surfaces (Dark — GitHub/Zed grade) */
-    --diff-add-bg: rgba(46, 160, 67, 0.13);
-    --diff-add-gutter: rgba(46, 160, 67, 0.24);
+    --diff-add-bg: rgba(46, 160, 67, 0.14);
+    --diff-add-gutter: rgba(46, 160, 67, 0.25);
     --diff-add-word: rgba(46, 160, 67, 0.36);
-    --diff-del-bg: rgba(248, 81, 73, 0.13);
-    --diff-del-gutter: rgba(248, 81, 73, 0.24);
+    --diff-del-bg: rgba(248, 81, 73, 0.14);
+    --diff-del-gutter: rgba(248, 81, 73, 0.25);
     --diff-del-word: rgba(248, 81, 73, 0.36);
-    --diff-hunk-bg: #121215;
+    --diff-hunk-bg: #1e1e23;
   }
 
   * {

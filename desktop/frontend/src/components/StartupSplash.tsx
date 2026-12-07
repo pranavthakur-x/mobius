@@ -48,9 +48,9 @@ export const StartupSplash: React.FC<StartupSplashProps> = ({
         fading ? 'opacity-0 scale-[1.018] pointer-events-none' : 'opacity-100 scale-100'
       }`}
       style={{
-        backgroundColor: isDark ? '#000000' : '#F2F4F8',
+        backgroundColor: isDark ? '#121214' : '#F2F4F8',
         backgroundImage: isDark
-          ? 'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.04) 0%, rgba(0,0,0,0) 56%)'
+          ? 'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.045) 0%, rgba(18,18,20,0) 56%)'
           : 'radial-gradient(circle at 50% 45%, rgba(74,108,247,0.05) 0%, rgba(242,244,248,0) 56%)',
       }}
     >
