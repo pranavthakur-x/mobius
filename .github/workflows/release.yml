@@ -165,13 +165,15 @@ jobs:
 
           if [ "${RUNNER_OS}" = "macOS" ]; then
             APP_BUNDLE="$(ls -d desktop/build/bin/*.app | head -n 1)"
-            APP_NAME="$(basename "${APP_BUNDLE}")"
             STAGE="$(mktemp -d)"
             cp -R "${APP_BUNDLE}" "${STAGE}/Mobius.app"
+            # Ad-hoc sign the universal bundle so Apple Silicon never flags it as "damaged".
+            codesign --force --deep --sign - "${STAGE}/Mobius.app"
+            codesign --verify --deep --strict "${STAGE}/Mobius.app"
             ln -s /Applications "${STAGE}/Applications"
             hdiutil create -volname "Mobius ${VERSION}" -srcfolder "${STAGE}" -ov -format UDZO "dist-desktop/Mobius-${VERSION}-macos-universal.dmg"
+            (cd "${STAGE}" && zip -r "${GITHUB_WORKSPACE}/dist-desktop/mobius-desktop_${VERSION}_darwin_universal.zip" "Mobius.app")
             rm -rf "${STAGE}"
-            (cd desktop/build/bin && zip -r "../../../dist-desktop/mobius-desktop_${VERSION}_darwin_universal.zip" "${APP_NAME}")
 
           elif [ "${RUNNER_OS}" = "Windows" ]; then
             # NSIS Setup wizard (.exe)
@@ -216,6 +218,41 @@ jobs:
             (cd desktop/build/bin && tar -czvf "../../../dist-desktop/mobius-desktop_${VERSION}_linux_amd64.tar.gz" "mobius-desktop")
           fi
 
+      - name: Check SignPath Configuration
+        id: signpath-check
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          if [ -n "${SIGNPATH_API_TOKEN}" ] && [ -n "${SIGNPATH_ORGANIZATION_ID}" ]; then
+            echo "enabled=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "enabled=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Upload Unsigned Windows Installer for SignPath
+        id: upload-unsigned-windows
+        if: runner.os == 'Windows' && steps.signpath-check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-for-signpath
+          path: dist-desktop/Mobius-Setup-*-windows-amd64.exe
+          retention-days: 1
+
+      - name: Sign Windows Installer via SignPath Foundation
+        if: runner.os == 'Windows' && steps.signpath-check.outputs.enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: mobius
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.upload-unsigned-windows.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: dist-desktop
+
       - name: Upload Desktop Artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -227,10 +264,18 @@ jobs:
     needs: [build-cli, build-desktop]
     runs-on: ubuntu-latest
     steps:
-      - name: Download All Artifacts
+      - name: Download CLI Artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-dist
+          pattern: cli-artifacts
+          merge-multiple: true
+
+      - name: Download Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          pattern: desktop-*
           merge-multiple: true
 
       - name: Generate Checksums

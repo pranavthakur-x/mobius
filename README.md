@@ -377,6 +377,13 @@ CI on **Go 1.25** independently checks formatting, module integrity and tidiness
 
 ---
 
+## Code Signing Policy
+
+- **Windows**: Free code signing for official GitHub Releases is provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). All signed binaries are built exclusively on GitHub-hosted runners directly from this public repository.
+- **macOS**: Universal desktop builds are ad-hoc signed (`codesign --force --deep --sign -`). After dragging `Mobius.app` into `/Applications`, run `xattr -cr /Applications/Mobius.app` once (or click **Open Anyway** in **System Settings → Privacy & Security**).
+
+---
+
 ## License
 
 Distributed under the **MIT License**. See [LICENSE](LICENSE).
